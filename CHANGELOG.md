@@ -1,3 +1,9 @@
+## [0.6.1](https://github.com/hegemony-sh/hegemony-inventory-plugins/compare/v0.6.0...v0.6.1) (2026-11-29)
+
+### Bug Fixes
+
+* match release files against SHA256SUMS exactly ([d40554e](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/d40554e051f1c5c78006db623f783be8c74cd14c))
+
 ## [0.6.0](https://github.com/hegemony-sh/hegemony-inventory-plugins/compare/v0.5.0...v0.6.0) (2026-11-10)
 
 ### Features
