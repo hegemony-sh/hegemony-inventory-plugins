@@ -65,9 +65,32 @@ def test_one_input(data: bytes) -> None:
         combined = intersect_queries(*queries)
     except ValueError:
         return
-    kept = {k for k, _ in parse_qsl(combined, keep_blank_values=True)}
+    result: dict[str, set[str]] = {}
+    for key, value in parse_qsl(combined, keep_blank_values=True):
+        result.setdefault(key, set()).add(value)
+    inputs: dict[str, list[set[str]]] = {}
     for query in queries:
-        assert {k for k, _ in parse_qsl(query.lstrip("?"), keep_blank_values=True)} <= kept
+        values: dict[str, set[str]] = {}
+        for key, value in parse_qsl(query.lstrip("?"), keep_blank_values=True):
+            values.setdefault(key, set()).add(value)
+        for key, value_set in values.items():
+            inputs.setdefault(key, []).append(value_set)
+    assert set(result) == set(inputs)
+    # No restriction is ever widened, whatever the raw input: each family keeps what
+    # every query requires (see the table in filters.py).
+    for key, sides in inputs.items():
+        field, separator, suffix = key.rpartition("__")
+        if not separator:
+            field, suffix = key, ""
+        kept = result[key]
+        if suffix in {"n", "nic", "nisw", "niew", "nie"} or (
+            not suffix and field in {"tag", "tag_id"}
+        ):
+            assert all(side <= kept for side in sides)
+        elif suffix in {"gt", "gte", "lt", "lte"} and len(sides) > 1:
+            assert len(kept) == 1 and kept <= set().union(*sides)
+        elif suffix not in {"gt", "gte", "lt", "lte"}:
+            assert kept and all(kept <= side for side in sides)
 
 
 if __name__ == "__main__":
