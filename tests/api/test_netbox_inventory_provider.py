@@ -957,6 +957,34 @@ def test_netbox_provider_url_prefers_the_instance_link_on_its_own_origin() -> No
     )
 
 
+@pytest.mark.parametrize(
+    "display_url",
+    [
+        "https://netbox.example:99999/dcim/devices/1/",
+        "https://[netbox.example/dcim/devices/1/",
+    ],
+)
+def test_netbox_provider_url_skips_a_link_it_cannot_parse(display_url: str) -> None:
+    """A malformed link costs the object its link, not the whole read.
+
+    ``urlparse`` raises ``ValueError`` on a broken IPv6 literal and ``.port`` on a port
+    out of range; either used to escape ``list_objects`` as a raw exception. The API
+    ``url`` is still tried after a bad ``display_url``.
+    """
+    provider = _provider()
+    assert provider._provider_url({"id": 1, "display_url": display_url}) is None
+    assert (
+        provider._provider_url(
+            {
+                "id": 1,
+                "display_url": display_url,
+                "url": "https://netbox.example/api/dcim/devices/1/",
+            }
+        )
+        == "https://netbox.example/dcim/devices/1/"
+    )
+
+
 @pytest.mark.asyncio
 async def test_netbox_device_query_narrows_every_device_read(
     monkeypatch: pytest.MonkeyPatch,
@@ -2302,6 +2330,8 @@ async def test_a_delta_read_starts_a_grace_window_behind_the_marker(
         (0, "2026-09-15T12:00:00.000000Z", "2026-09-15T12:00:00.000000Z"),
         # A marker this provider cannot parse is opaque and goes back as it came.
         (300, "opaque-cursor-17", "opaque-cursor-17"),
+        # So is one with nothing earlier to move back to.
+        (300, "0001-01-01T00:00:00", "0001-01-01T00:00:00"),
     ],
 )
 def test_the_grace_window_moves_the_boundary_back_in_netboxs_own_spelling(

@@ -546,7 +546,11 @@ class NetBoxInventoryProvider(InventoryProvider):
             stamp = datetime.fromisoformat(marker)
         except ValueError:
             return marker
-        earlier = stamp - timedelta(seconds=grace)
+        try:
+            earlier = stamp - timedelta(seconds=grace)
+        except OverflowError:
+            # A marker within the window of year 1 has nothing earlier to move to.
+            return marker
         if stamp.tzinfo is not None and marker.endswith("Z"):
             return earlier.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         return earlier.isoformat()
@@ -1371,8 +1375,13 @@ class NetBoxInventoryProvider(InventoryProvider):
             candidate = _optional_str(item.get(key))
             if not candidate:
                 continue
-            parsed = urlparse(candidate)
-            if self._origin(parsed) != self._origin(urlparse(str(self.config.url))):
+            try:
+                parsed = urlparse(candidate)
+                same_origin = self._origin(parsed) == self._origin(urlparse(str(self.config.url)))
+            except ValueError:
+                # A port out of range or a broken IPv6 literal: no link rather than no read.
+                continue
+            if not same_origin:
                 continue
             path = parsed.path.replace("/api/", "/", 1) if key == "url" else parsed.path
             public = urlparse(str(self.config.public_url or self.config.url))
