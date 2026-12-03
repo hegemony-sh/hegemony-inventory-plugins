@@ -1,3 +1,13 @@
+## [0.6.3](https://github.com/hegemony-sh/hegemony-inventory-plugins/compare/v0.6.2...v0.6.3) (2026-12-03)
+
+### Bug Fixes
+
+* **git-inventory:** report bad YAML and non-text fields as load errors ([494e794](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/494e794d397a9263f4e1a3d7a36902f2c4450d06))
+* **netbox:** keep malformed links and early markers from failing a read ([187f09e](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/187f09e70f299d3f15d57b7438a2076de0880a06))
+* **netbox:** leave the host out of the off-origin next-link error ([2b16898](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/2b16898ef584571591351a57e68d83c3d6c8ab89))
+* **netbox:** report a deeply nested reply as invalid JSON ([b8224fc](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/b8224fc98fe5daad0e5bae8dce8414d2b0c491c5))
+* **netbox:** start a grace window that reaches before year 1 at year 1 ([c632cfb](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/c632cfbc35d610aa4dcf51a2b098aab9c51e2e2f))
+
 ## [0.6.2](https://github.com/hegemony-sh/hegemony-inventory-plugins/compare/v0.6.1...v0.6.2) (2026-12-03)
 
 ### Bug Fixes

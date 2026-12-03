@@ -5,7 +5,7 @@
 
 [project]
 name = "hegemony-inventory-git"
-version = "0.6.2"
+version = "0.6.3"
 description = "Git YAML inventory provider plugin for Hegemony"
 readme = "README.md"
 license = "AGPL-3.0-or-later"
@@ -21,7 +21,7 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Topic :: System :: Systems Administration",
 ]
-dependencies = ["hegemony-inventory-sdk==0.6.2", "pyyaml>=6.0.0", "jsonschema>=4.23.0,<5"]
+dependencies = ["hegemony-inventory-sdk==0.6.3", "pyyaml>=6.0.0", "jsonschema>=4.23.0,<5"]
 
 [project.urls]
 Homepage = "https://hegemony.sh"
