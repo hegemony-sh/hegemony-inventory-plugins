@@ -10,3 +10,6 @@
 # The fuzz target's made-up NetBox token, as first committed. The line now
 # carries a gitleaks:allow comment, so only this commit needs listing.
 b067a414035aedafcbaaa65f08c8dfae5d35b16d:fuzz/netbox_responses_fuzzer.py:generic-api-key:46
+
+# A made-up NetBox token in the next-link host test, as first committed.
+2b16898ef584571591351a57e68d83c3d6c8ab89:tests/api/test_netbox_inventory_provider.py:generic-api-key:2693
