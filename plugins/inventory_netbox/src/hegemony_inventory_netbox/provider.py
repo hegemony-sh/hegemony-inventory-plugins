@@ -243,6 +243,13 @@ class _DiscoveryRequired(ValueError):
     """A scope rule names a filter that only this instance's own schema can vouch for."""
 
 
+def _httpx_origin(url: str) -> tuple[str, str, int | None]:
+    """Scheme, host and port as httpx reads them when it sends ``url``."""
+    parsed = httpx.URL(url)
+    port = parsed.port or {"http": 80, "https": 443}.get(parsed.scheme)
+    return (parsed.scheme, parsed.host, port)
+
+
 class NetBoxInventoryProvider(InventoryProvider):
     provider_type = "netbox"
     capabilities = frozenset(
@@ -1062,23 +1069,40 @@ class NetBoxInventoryProvider(InventoryProvider):
 
     def _request_url(self, path_or_url: str, operation: str, *, base_url: str | None = None) -> str:
         base_url = base_url or str(self.config.url)
-        parsed = urlparse(path_or_url)
-        if parsed.scheme or parsed.netloc:
-            if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-                raise self._error(
-                    ProviderErrorCode.SCHEMA_VALIDATION_FAILED,
-                    "NetBox pagination URL is malformed",
-                    operation,
-                )
-            if self._origin(parsed) != self._origin(urlparse(base_url)):
-                raise self._error(
-                    ProviderErrorCode.SCHEMA_VALIDATION_FAILED,
-                    "NetBox pagination URL must stay on the configured provider origin",
-                    operation,
-                    safe_details={"host": parsed.hostname},
-                )
-            return path_or_url
-        return urljoin(base_url.rstrip("/") + "/", path_or_url.lstrip("/"))
+        # The origin is checked on the URL that is sent, never on the link as written:
+        # "/https://other.host/" has no host of its own but joins to one. httpx parses the
+        # URL again to send it, so its reading has to agree as well.
+        try:
+            link = urlparse(path_or_url)
+            url = path_or_url
+            if not (link.scheme or link.netloc):
+                url = urljoin(base_url.rstrip("/") + "/", path_or_url.lstrip("/"))
+            target = urlparse(url)
+            malformed = target.scheme not in {"http", "https"} or not target.hostname
+            same_origin = not malformed and (
+                self._origin(target) == self._origin(urlparse(base_url))
+                and _httpx_origin(url) == _httpx_origin(base_url)
+            )
+        except (ValueError, httpx.InvalidURL) as exc:
+            raise self._error(
+                ProviderErrorCode.SCHEMA_VALIDATION_FAILED,
+                "NetBox pagination URL is malformed",
+                operation,
+            ) from exc
+        if malformed:
+            raise self._error(
+                ProviderErrorCode.SCHEMA_VALIDATION_FAILED,
+                "NetBox pagination URL is malformed",
+                operation,
+            )
+        if not same_origin:
+            raise self._error(
+                ProviderErrorCode.SCHEMA_VALIDATION_FAILED,
+                "NetBox pagination URL must stay on the configured provider origin",
+                operation,
+                safe_details={"host": target.hostname},
+            )
+        return url
 
     def _origin(self, parsed_url: ParseResult) -> tuple[str, str, int | None]:
         port = parsed_url.port

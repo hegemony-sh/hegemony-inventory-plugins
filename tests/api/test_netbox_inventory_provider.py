@@ -341,6 +341,83 @@ async def test_netbox_rejects_off_origin_pagination_before_sending_token(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "next_link",
+    [
+        # No scheme or host of its own, but it joins to an absolute URL elsewhere.
+        "/https://evil.example/api/dcim/devices/?limit=10",
+        "https://evil.example/api/dcim/devices/?limit=10",
+        "//evil.example/api/dcim/devices/?limit=10",
+        "https://netbox.example:8443/api/dcim/devices/?limit=10",
+        "http://netbox.example/api/dcim/devices/?limit=10",
+        # Malformed links are refused the same way, never raised as parser errors.
+        "https://netbox.example:99999/api/",
+        "https://[::1/api/",
+        "/api/dcim/devices/\x7f",
+        "ftp://netbox.example/api/",
+    ],
+)
+async def test_netbox_refuses_a_next_link_off_its_origin_before_sending_the_token(
+    monkeypatch: pytest.MonkeyPatch,
+    next_link: str,
+) -> None:
+    captured: list[tuple[str, str | None]] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        captured.append((str(request.url), request.headers.get("authorization")))
+        return httpx.Response(200, json={"results": [], "next": next_link})
+
+    _install_transport(monkeypatch, httpx.MockTransport(handler))
+
+    provider = _provider(token="netbox-token")
+    with pytest.raises(InventoryProviderError) as exc_info:
+        await provider.list_objects(
+            "interface",
+            limit=10,
+            context=ProviderCallContext(provider_id="netbox:primary", operation="read_objects"),
+        )
+
+    assert exc_info.value.envelope.code == ProviderErrorCode.SCHEMA_VALIDATION_FAILED
+    assert len(captured) == 1
+    assert captured[0][0].startswith("https://netbox.example/api/")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "next_link",
+    [
+        "/api/dcim/interfaces/?page=2",
+        "api/dcim/interfaces/?page=2",
+        "https://NetBox.example:443/api/dcim/interfaces/?page=2",
+    ],
+)
+async def test_netbox_follows_a_next_link_on_its_own_origin(
+    monkeypatch: pytest.MonkeyPatch,
+    next_link: str,
+) -> None:
+    pages: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        pages.append(str(request.url))
+        if request.url.params.get("page") == "2":
+            return httpx.Response(200, json={"results": [{"id": 2, "name": "eth1"}], "next": None})
+        return httpx.Response(200, json={"results": [{"id": 1, "name": "eth0"}], "next": next_link})
+
+    _install_transport(monkeypatch, httpx.MockTransport(handler))
+    provider = _provider(token="netbox-token")
+    result = await provider.list_objects(
+        "interface",
+        limit=10,
+        context=ProviderCallContext(provider_id="netbox:primary", operation="read_objects"),
+    )
+
+    assert len(pages) == 2
+    assert httpx.URL(pages[1]).host == "netbox.example"
+    assert httpx.URL(pages[1]).path == "/api/dcim/interfaces/"
+    assert [obj.external_id for obj in result] == ["1", "2"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "payload",
     [
         {},
