@@ -10,6 +10,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 [![CI](https://github.com/hegemony-sh/hegemony-inventory-plugins/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/hegemony-sh/hegemony-inventory-plugins/actions/workflows/ci.yml)
 [![REUSE status](https://api.reuse.software/badge/github.com/hegemony-sh/hegemony-inventory-plugins)](https://api.reuse.software/info/github.com/hegemony-sh/hegemony-inventory-plugins)
 [![Latest release](https://img.shields.io/github/v/release/hegemony-sh/hegemony-inventory-plugins?label=Release)](https://github.com/hegemony-sh/hegemony-inventory-plugins/releases)
+[![PyPI](https://img.shields.io/pypi/v/hegemony-inventory-sdk?label=PyPI)](https://pypi.org/project/hegemony-inventory-sdk/)
 [![FOSSA license scan](https://app.fossa.com/api/projects/git%2Bgithub.com%2Fhegemony-sh%2Fhegemony-inventory-plugins.svg?type=shield&issueType=license)](https://app.fossa.com/projects/git%2Bgithub.com%2Fhegemony-sh%2Fhegemony-inventory-plugins?ref=badge_shield&issueType=license)
 [![FOSSA security scan](https://app.fossa.com/api/projects/git%2Bgithub.com%2Fhegemony-sh%2Fhegemony-inventory-plugins.svg?type=shield&issueType=security)](https://app.fossa.com/projects/git%2Bgithub.com%2Fhegemony-sh%2Fhegemony-inventory-plugins?ref=badge_shield&issueType=security)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/hegemony-sh/hegemony-inventory-plugins/badge)](https://scorecard.dev/viewer/?uri=github.com/hegemony-sh/hegemony-inventory-plugins)
@@ -29,9 +30,9 @@ ships as opt-in wheels:
 
 | Package | Directory | What it is |
 | --- | --- | --- |
-| `hegemony-inventory-sdk` | [`packages/inventory_sdk`](packages/inventory_sdk) | The public, dependency-light SDK (pydantic only): the provider base class, value objects, error envelopes, the object-type declaration API and the registration protocol. Hegemony's images include it. |
-| `hegemony-inventory-netbox` | [`plugins/inventory_netbox`](plugins/inventory_netbox) | Reads devices, sites and other object families from a NetBox instance over its REST API. |
-| `hegemony-inventory-git` | [`plugins/inventory_git`](plugins/inventory_git) | Reads devices and sites from YAML files in a Git repository you already manage. |
+| [`hegemony-inventory-sdk`](https://pypi.org/project/hegemony-inventory-sdk/) | [`packages/inventory_sdk`](packages/inventory_sdk) | The public, dependency-light SDK (pydantic only): the provider base class, value objects, error envelopes, the object-type declaration API and the registration protocol. Hegemony's images include it. |
+| [`hegemony-inventory-netbox`](https://pypi.org/project/hegemony-inventory-netbox/) | [`plugins/inventory_netbox`](plugins/inventory_netbox) | Reads devices, sites and other object families from a NetBox instance over its REST API. |
+| [`hegemony-inventory-git`](https://pypi.org/project/hegemony-inventory-git/) | [`plugins/inventory_git`](plugins/inventory_git) | Reads devices and sites from YAML files in a Git repository you already manage. |
 
 The SDK and all provider wheels are released together under one semver tag,
 `vX.Y.Z`, cut automatically when a releasable change merges to `main`.
