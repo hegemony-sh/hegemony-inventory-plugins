@@ -82,6 +82,11 @@ SEEDS = {
             "display_name: T\nfield_schema: {type: object}\n"
             "### objects/t/x.yaml\n" + "[" * 1100 + "]" * 1100 + "\n"
         ),
+        # Scalars SafeLoader cannot construct, in a file the harness plants into.
+        "### devices/t.yaml +secret\nschema_version: 1\ncustom_fields: {when: !!timestamp x}\n",
+        "### devices/f.yaml +secret\nschema_version: 1\nx: !!float 1" + ":0" * 400 + "\n",
+        # The marker characters written as YAML escapes, which the harness drops.
+        '### devices/m.yaml\nschema_version: 1\nname: "\\ue001outside\\U0000E001"\n',
         # A name that is short in characters but too long in bytes for a file.
         "### devices/" + "\U0001f600" * 64 + "\nschema_version: 1\n",
     ],
@@ -97,6 +102,8 @@ SEEDS = {
         "status=a%26b\nstatus=a%26b",
     ],
     "netbox_responses_fuzzer": [
+        # A next link whose host is the token, which NetBox has seen.
+        'device\n200 {"results":[],"next":"https://$TOKEN.example/api/"}',
         # A reply nested deeper than json can parse.
         "device\n200 " + "[" * 16000,
         # A status of three Unicode digits that int() does not accept.

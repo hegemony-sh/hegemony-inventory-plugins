@@ -21,16 +21,20 @@ logs, name repository paths only and never repeat a planted credential.
 """
 
 import atexit
+import dataclasses
 import os
+import re
 import shutil
 import sys
 import tempfile
 import zlib
+from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 import atheris
 import yaml
+from pydantic import BaseModel
 
 with atheris.instrument_imports(include=["hegemony_inventory_git", "hegemony_inventory_sdk"]):
     from hegemony_inventory_git.loader import load_git_inventory
@@ -38,6 +42,10 @@ with atheris.instrument_imports(include=["hegemony_inventory_git", "hegemony_inv
 # Private-use characters, removed from fuzzed text, so only the harness can write these.
 SECRET = "planted-credential"
 OUTSIDE_MARK = "outside"
+_MARK_ESCAPE = re.compile(
+    "|".join(rf"\\(?:u|U0000){ord(mark[0]):04x}" for mark in (SECRET, OUTSIDE_MARK)),
+    re.IGNORECASE,
+)
 SECRET_SLOTS = (
     ("custom_fields", "password"),
     ("attributes", "password"),
@@ -77,7 +85,10 @@ def _plant(content: str) -> str | None:
     """``content`` with :data:`SECRET` in one data field, or ``None`` if it is no mapping."""
     try:
         document = yaml.safe_load(content)
-    except (yaml.YAMLError, ValueError, TypeError, RecursionError):
+    except (yaml.YAMLError, ValueError, TypeError, AttributeError, OverflowError, RecursionError):
+        # The same set the loader turns into a load error: SafeLoader's scalar
+        # constructors raise AttributeError for "!!timestamp x" and OverflowError
+        # for a huge sexagesimal float.
         return None
     if not isinstance(document, dict):
         return None
@@ -134,6 +145,9 @@ def _build(data: bytes) -> bool:
     text = data.decode("utf-8", errors="replace")
     for mark in (SECRET[0], OUTSIDE_MARK[0]):
         text = text.replace(mark, "")
+    # A YAML "\ue001" escape writes the same character, so drop those escapes too.
+    while (cleaned := _MARK_ESCAPE.sub("", text)) != text:
+        text = cleaned
     head, *sections = text.split("\n### ")
     if head.startswith("### "):
         sections.insert(0, head[4:])
@@ -144,6 +158,24 @@ def _build(data: bytes) -> bool:
         header, _, content = section.partition("\n")
         planted |= _write(header, content, inventory)
     return planted
+
+
+def _strings(value: Any) -> Iterator[str]:
+    """Every string in ``value``, a loaded inventory, at any depth."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield from _strings(key)
+            yield from _strings(item)
+    elif isinstance(value, (list, tuple, set, frozenset)):
+        for item in value:
+            yield from _strings(item)
+    elif isinstance(value, BaseModel):
+        yield from _strings(value.model_dump())
+    elif dataclasses.is_dataclass(value) and not isinstance(value, type):
+        for field in dataclasses.fields(value):
+            yield from _strings(getattr(value, field.name))
 
 
 def _inside(relative: str, directory: PurePosixPath) -> bool:
@@ -167,7 +199,7 @@ def test_one_input(data: bytes) -> None:
         assert not path.is_absolute() and ".." not in path.parts, error
         assert str(_base) not in error.message, "a host path in an error message"
         assert not planted or SECRET not in error.message, "a credential in an error message"
-    assert OUTSIDE_MARK not in repr(loaded), "read through a link out of the repository"
+    assert not any(OUTSIDE_MARK in text for text in _strings(loaded)), "read out of the repo"
     if loaded.errors:
         assert not loaded.devices and not loaded.device_files and not loaded.generic.records
         return

@@ -144,8 +144,8 @@ def _parse(data: bytes) -> tuple[str, str | None, list[tuple[int, bool, bytes]]]
 def _check_error(exc: InventoryProviderError) -> None:
     envelope = exc.envelope
     detail = envelope.safe_details.get("netbox_detail")
-    for text in (envelope.message, detail or ""):
-        assert not any(form in text for form in TOKEN_FORMS), "token in an error message"
+    shown = repr(envelope.to_dict())
+    assert not any(form in shown for form in TOKEN_FORMS), "token in a provider error"
     assert len(envelope.message) <= 1024
     if detail is not None:
         assert isinstance(detail, str) and 0 < len(detail) <= 300
