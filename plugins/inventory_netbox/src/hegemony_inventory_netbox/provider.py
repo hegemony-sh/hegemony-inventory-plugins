@@ -550,10 +550,12 @@ class NetBoxInventoryProvider(InventoryProvider):
         try:
             earlier = stamp - timedelta(seconds=grace)
         except OverflowError:
-            # A marker within the window of year 1 has nothing earlier to move to.
-            return marker
+            # The window reaches before year 1: read from the earliest time there is.
+            earlier = datetime.min.replace(tzinfo=stamp.tzinfo)
         if stamp.tzinfo is not None and marker.endswith("Z"):
-            return earlier.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+            # Not strftime: its %Y writes year 1 as "1" on glibc, not "0001".
+            naive = earlier.astimezone(UTC).replace(tzinfo=None)
+            return naive.isoformat(timespec="microseconds") + "Z"
         return earlier.isoformat()
 
     @staticmethod

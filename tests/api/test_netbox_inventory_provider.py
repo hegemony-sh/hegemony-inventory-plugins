@@ -2330,8 +2330,12 @@ async def test_a_delta_read_starts_a_grace_window_behind_the_marker(
         (0, "2026-09-15T12:00:00.000000Z", "2026-09-15T12:00:00.000000Z"),
         # A marker this provider cannot parse is opaque and goes back as it came.
         (300, "opaque-cursor-17", "opaque-cursor-17"),
-        # So is one with nothing earlier to move back to.
+        # A window that reaches before year 1 starts at the earliest time there is.
         (300, "0001-01-01T00:00:00", "0001-01-01T00:00:00"),
+        (300, "0001-01-01T00:04:00", "0001-01-01T00:00:00"),
+        (300, "0001-01-01T00:04:00Z", "0001-01-01T00:00:00.000000Z"),
+        (300, "0001-01-01T00:04:00+02:00", "0001-01-01T00:00:00+02:00"),
+        (60, "0999-06-01T00:00:00Z", "0999-05-31T23:59:00.000000Z"),
     ],
 )
 def test_the_grace_window_moves_the_boundary_back_in_netboxs_own_spelling(
