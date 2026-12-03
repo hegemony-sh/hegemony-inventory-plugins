@@ -43,7 +43,7 @@ with atheris.instrument_imports(include=["hegemony_inventory_netbox", "hegemony_
     )
 
 # A NetBox v1 token: 40 lowercase hex digits, as NetBox generates them.
-TOKEN = "f00dfacecafebeef0123456789abcdef01234567"
+TOKEN = "f00dfacecafebeef0123456789abcdef01234567"  # gitleaks:allow (made-up)
 TOKEN_FORMS = (TOKEN, "Bearer " + TOKEN, "Token " + TOKEN)
 API_ORIGIN = ("https", "netbox.example")
 PUBLIC_NETLOC, PUBLIC_PATH = "ui.example", "/nb/"
