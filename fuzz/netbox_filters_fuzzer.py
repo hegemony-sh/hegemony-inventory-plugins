@@ -8,12 +8,25 @@
 
 import operator
 import sys
+from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from urllib.parse import parse_qs, parse_qsl, urlencode
 
 import atheris
 
 with atheris.instrument_imports(include=["hegemony_inventory_netbox"]):
     from hegemony_inventory_netbox.filters import intersect_queries
+
+BOUNDS = {"gt": operator.le, "gte": operator.le, "lt": operator.ge, "lte": operator.ge}
+
+
+def _bound(value: str) -> Decimal | datetime:
+    """A bound as NetBox orders it: a finite number, else an ISO 8601 stamp."""
+    try:
+        number = Decimal(value)
+    except InvalidOperation:
+        return datetime.fromisoformat(value)
+    return number if number.is_finite() else datetime.fromisoformat(value)
 
 
 @atheris.instrument_func
@@ -83,13 +96,22 @@ def test_one_input(data: bytes) -> None:
         if not separator:
             field, suffix = key, ""
         kept = result[key]
-        if suffix in {"n", "nic", "nisw", "niew", "nie"} or (
+        if len(sides) == 1:
+            # Nothing to combine: a parameter only one query names passes unchanged.
+            assert kept == sides[0], key
+        elif suffix in {"n", "nic", "nisw", "niew", "nie"} or (
             not suffix and field in {"tag", "tag_id"}
         ):
             assert all(side <= kept for side in sides)
-        elif suffix in {"gt", "gte", "lt", "lte"} and len(sides) > 1:
-            assert len(kept) == 1 and kept <= set().union(*sides)
-        elif suffix not in {"gt", "gte", "lt", "lte"}:
+        elif suffix in BOUNDS:
+            # Each query ORs its bounds, so it says "beyond its loosest one"; together
+            # they say "beyond the tightest of those". ``looser(a, b)``: a allows all b does.
+            assert len(kept) == 1, key
+            looser = BOUNDS[suffix]
+            (bound,) = (_bound(value) for value in kept)
+            assert all(any(looser(_bound(v), bound) for v in side) for side in sides), key
+            assert any(all(looser(bound, _bound(v)) for v in side) for side in sides), key
+        else:
             assert kept and all(kept <= side for side in sides)
 
 

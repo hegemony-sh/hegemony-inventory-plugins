@@ -100,6 +100,9 @@ SEEDS = {
         "id__gt=2026-01-01\nid__gt=2026-01-01T00:00:00%2B00:00",
         "name__ic=core\nname__ic=edge",
         "status=a%26b\nstatus=a%26b",
+        # The tightest of each query's loosest bound, and a lone bound kept as it is.
+        "id__gt=1.5&id__gt=5.5\nid__gt=3.5",
+        "id__lte=4.0\nstatus=active",
     ],
     "netbox_responses_fuzzer": [
         # A next link whose host is the token, which NetBox has seen.
