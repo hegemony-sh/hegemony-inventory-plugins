@@ -82,6 +82,8 @@ SEEDS = {
             "display_name: T\nfield_schema: {type: object}\n"
             "### objects/t/x.yaml\n" + "[" * 1100 + "]" * 1100 + "\n"
         ),
+        # A name that is short in characters but too long in bytes for a file.
+        "### devices/" + "\U0001f600" * 64 + "\nschema_version: 1\n",
     ],
     "netbox_filters_fuzzer": [
         "status=1&status=2\nstatus=2",
@@ -95,6 +97,8 @@ SEEDS = {
         "status=a%26b\nstatus=a%26b",
     ],
     "netbox_responses_fuzzer": [
+        # A status of three Unicode digits that int() does not accept.
+        "device\n\u00b200 {}",
         (
             "interface\n"
             '200 {"results":[{"id":1,"name":"eth0","display":"eth0","device":{"id":7,"name":"r1"},'

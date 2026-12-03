@@ -102,13 +102,14 @@ def _write(header: str, content: str, inventory: Path) -> bool:
     if not parts:
         return False
     destination = inventory.joinpath(*parts)
-    # Never write through a link: the harness must not change what lies outside.
-    for parent in (destination, *destination.parents):
-        if parent == inventory:
-            break
-        if parent.is_symlink():
-            return False
     try:
+        # Never write through a link: the harness must not change what lies
+        # outside. is_symlink() raises for a name too long in bytes.
+        for parent in (destination, *destination.parents):
+            if parent == inventory:
+                break
+            if parent.is_symlink():
+                return False
         destination.parent.mkdir(parents=True, exist_ok=True)
         if arrow:
             target_parts = _parts(target)

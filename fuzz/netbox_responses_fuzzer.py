@@ -133,7 +133,7 @@ def _parse(data: bytes) -> tuple[str, str | None, list[tuple[int, bool, bytes]]]
         head, _, body = line.partition(" ")
         compressed = head.endswith("gz")
         code = head.removesuffix("gz")
-        if len(code) == 3 and code.isdigit() and 200 <= int(code) <= 599:
+        if len(code) == 3 and code.isascii() and code.isdigit() and 200 <= int(code) <= 599:
             status = int(code)
         else:
             status, compressed, body = 200, False, line
