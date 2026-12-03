@@ -2684,3 +2684,32 @@ def test_netbox_refusal_detail_ignores_deeply_nested_json() -> None:
     # The refusal path reads at most 4 KiB, which some Python builds already
     # nest too deeply for json; a longer body shows the guard on any build.
     assert netbox_provider_module._refusal_detail(_DEEPLY_NESTED_JSON, None) is None
+
+
+@pytest.mark.asyncio
+async def test_netbox_off_origin_next_link_error_does_not_echo_its_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    token = "0123456789abcdef0123456789abcdef01234567"
+
+    async def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"results": [], "next": f"https://{token}.example/api/"})
+
+    _install_transport(monkeypatch, httpx.MockTransport(handler))
+
+    provider = _provider(token=token)
+    with pytest.raises(InventoryProviderError) as exc_info:
+        await provider.list_objects(
+            "interface",
+            limit=10,
+            context=ProviderCallContext(
+                provider_id="netbox:primary",
+                operation="read_objects",
+                query_hash="token-host",
+                config_version=1,
+            ),
+        )
+
+    envelope = exc_info.value.envelope
+    assert "must stay on the configured provider origin" in envelope.message
+    assert token not in repr(envelope.to_dict())

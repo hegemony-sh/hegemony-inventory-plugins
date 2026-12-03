@@ -1106,7 +1106,8 @@ class NetBoxInventoryProvider(InventoryProvider):
                 ProviderErrorCode.SCHEMA_VALIDATION_FAILED,
                 "NetBox pagination URL must stay on the configured provider origin",
                 operation,
-                safe_details={"host": target.hostname},
+                # No host detail: NetBox chose it, and it can carry the token
+                # (https://<token>.example/), which this check runs before reading.
             )
         return url
 
