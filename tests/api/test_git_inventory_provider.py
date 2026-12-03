@@ -182,6 +182,59 @@ def test_git_inventory_loader_never_echoes_a_mistyped_secret_into_the_error(
         assert key in message
 
 
+@pytest.mark.parametrize("relative_path", ["devices/edge-01.yaml", "sites/ams01.yaml"])
+def test_git_inventory_loader_reports_broken_yaml_without_the_worker_path(
+    tmp_path: Path, relative_path: str
+) -> None:
+    """A parser error names the file by its repository path and quotes no source.
+
+    PyYAML's own message carries the file's path on the worker and the offending line,
+    which would reach the UI and the logs through the load error envelope.
+    """
+    (tmp_path / "inventory" / relative_path).parent.mkdir(parents=True)
+    (tmp_path / "inventory" / relative_path).write_text("external_id: [edge-01\n")
+
+    result = load_git_inventory(tmp_path, "inventory")
+
+    assert [error.file_path for error in result.errors] == [f"inventory/{relative_path}"]
+    assert result.errors[0].message == "Invalid YAML at line 2, column 1"
+
+
+def test_git_inventory_loader_reports_deep_nesting_as_a_load_error(tmp_path: Path) -> None:
+    """A document nested past the interpreter's recursion limit is a load error, not a crash."""
+    path = tmp_path / "inventory" / "devices" / "edge-01.yaml"
+    path.parent.mkdir(parents=True)
+    path.write_text("external_id: " + "[" * 5000 + "]" * 5000 + "\n")
+
+    result = load_git_inventory(tmp_path, "inventory")
+
+    assert [error.message for error in result.errors] == ["YAML nested too deeply"]
+
+
+@pytest.mark.parametrize("field", ["site", "role"])
+def test_git_inventory_loader_rejects_a_site_or_role_that_is_not_text(
+    tmp_path: Path, field: str
+) -> None:
+    """A number where text belongs is a schema error, not an ``AttributeError``."""
+    _write_yaml(
+        tmp_path / "inventory" / "devices" / "edge-01.yaml",
+        f"""
+        schema_version: 1
+        kind: device
+        external_id: edge-01
+        name: edge-01
+        mgmt_host: 192.0.2.10
+        {field}: 7
+        """,
+    )
+
+    result = load_git_inventory(tmp_path, "inventory")
+
+    assert [error.message for error in result.errors] == [
+        f"Schema validation failed: {field} (string_type)"
+    ]
+
+
 def test_git_inventory_loader_allows_duplicate_local_site_external_ids_in_different_paths(
     tmp_path: Path,
 ) -> None:
