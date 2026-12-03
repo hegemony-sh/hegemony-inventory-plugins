@@ -1,3 +1,9 @@
+## [0.6.2](https://github.com/hegemony-sh/hegemony-inventory-plugins/compare/v0.6.1...v0.6.2) (2026-12-03)
+
+### Bug Fixes
+
+* **netbox:** check a next link's origin on the URL that is sent ([1396448](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/139644813f20d82cbb97c404ad4030e0f2f013c6))
+
 ## [0.6.1](https://github.com/hegemony-sh/hegemony-inventory-plugins/compare/v0.6.0...v0.6.1) (2026-11-29)
 
 ### Bug Fixes
