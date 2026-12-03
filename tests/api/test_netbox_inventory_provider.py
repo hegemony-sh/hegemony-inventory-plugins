@@ -957,6 +957,34 @@ def test_netbox_provider_url_prefers_the_instance_link_on_its_own_origin() -> No
     )
 
 
+@pytest.mark.parametrize(
+    "display_url",
+    [
+        "https://netbox.example:99999/dcim/devices/1/",
+        "https://[netbox.example/dcim/devices/1/",
+    ],
+)
+def test_netbox_provider_url_skips_a_link_it_cannot_parse(display_url: str) -> None:
+    """A malformed link costs the object its link, not the whole read.
+
+    ``urlparse`` raises ``ValueError`` on a broken IPv6 literal and ``.port`` on a port
+    out of range; either used to escape ``list_objects`` as a raw exception. The API
+    ``url`` is still tried after a bad ``display_url``.
+    """
+    provider = _provider()
+    assert provider._provider_url({"id": 1, "display_url": display_url}) is None
+    assert (
+        provider._provider_url(
+            {
+                "id": 1,
+                "display_url": display_url,
+                "url": "https://netbox.example/api/dcim/devices/1/",
+            }
+        )
+        == "https://netbox.example/dcim/devices/1/"
+    )
+
+
 @pytest.mark.asyncio
 async def test_netbox_device_query_narrows_every_device_read(
     monkeypatch: pytest.MonkeyPatch,
@@ -2302,6 +2330,12 @@ async def test_a_delta_read_starts_a_grace_window_behind_the_marker(
         (0, "2026-09-15T12:00:00.000000Z", "2026-09-15T12:00:00.000000Z"),
         # A marker this provider cannot parse is opaque and goes back as it came.
         (300, "opaque-cursor-17", "opaque-cursor-17"),
+        # A window that reaches before year 1 starts at the earliest time there is.
+        (300, "0001-01-01T00:00:00", "0001-01-01T00:00:00"),
+        (300, "0001-01-01T00:04:00", "0001-01-01T00:00:00"),
+        (300, "0001-01-01T00:04:00Z", "0001-01-01T00:00:00.000000Z"),
+        (300, "0001-01-01T00:04:00+02:00", "0001-01-01T00:00:00+02:00"),
+        (60, "0999-06-01T00:00:00Z", "0999-05-31T23:59:00.000000Z"),
     ],
 )
 def test_the_grace_window_moves_the_boundary_back_in_netboxs_own_spelling(
@@ -2618,3 +2652,68 @@ async def test_shared_discovery_authenticates_each_connection_and_keeps_custom_f
         _provider({"url": "https://another.example/"}).discovery_cache_key
         != _provider().discovery_cache_key
     )
+
+
+_DEEPLY_NESTED_JSON = b"[" * 100_000 + b"]" * 100_000
+
+
+@pytest.mark.asyncio
+async def test_netbox_deeply_nested_reply_is_a_schema_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=_DEEPLY_NESTED_JSON)
+
+    _install_transport(monkeypatch, httpx.MockTransport(handler))
+
+    provider = _provider(token="netbox-token")
+    with pytest.raises(InventoryProviderError) as exc_info:
+        await provider.list_objects(
+            "interface",
+            limit=10,
+            context=ProviderCallContext(
+                provider_id="netbox:primary",
+                operation="read_objects",
+                query_hash="deep-json",
+                config_version=1,
+            ),
+        )
+
+    envelope = exc_info.value.envelope
+    assert envelope.code == ProviderErrorCode.SCHEMA_VALIDATION_FAILED
+    assert envelope.message == "NetBox response was not valid JSON"
+
+
+def test_netbox_refusal_detail_ignores_deeply_nested_json() -> None:
+    # The refusal path reads at most 4 KiB, which some Python builds already
+    # nest too deeply for json; a longer body shows the guard on any build.
+    assert netbox_provider_module._refusal_detail(_DEEPLY_NESTED_JSON, None) is None
+
+
+@pytest.mark.asyncio
+async def test_netbox_off_origin_next_link_error_does_not_echo_its_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    token = "0123456789abcdef0123456789abcdef01234567"
+
+    async def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"results": [], "next": f"https://{token}.example/api/"})
+
+    _install_transport(monkeypatch, httpx.MockTransport(handler))
+
+    provider = _provider(token=token)
+    with pytest.raises(InventoryProviderError) as exc_info:
+        await provider.list_objects(
+            "interface",
+            limit=10,
+            context=ProviderCallContext(
+                provider_id="netbox:primary",
+                operation="read_objects",
+                query_hash="token-host",
+                config_version=1,
+            ),
+        )
+
+    envelope = exc_info.value.envelope
+    assert "must stay on the configured provider origin" in envelope.message
+    assert token not in repr(envelope.to_dict())

@@ -190,10 +190,16 @@ bumps that SHA.
 
 ## Fuzzing
 
-Atheris targets in `fuzz/` exercise NetBox filter conjunction and SDK object identifiers, nested paths and record mappings.
+Atheris targets in `fuzz/` exercise what an inventory source controls:
+`netbox_filters_fuzzer` combines NetBox scope filters with caller queries,
+`netbox_responses_fuzzer` has the NetBox provider read hostile API pages,
+refusals and pagination links, and `git_inventory_fuzzer` has the Git provider
+load a hostile inventory repository, symbolic links included.
 Each target combines malformed raw inputs with generated valid cases and
 checks semantic properties. Targets use only synthetic data and perform no
-network requests, secret lookups or notification delivery.
+network requests, secret lookups or notification delivery: NetBox answers
+through a mock transport, and the Git target writes only below a temporary
+directory.
 
 ```bash
 uv sync --frozen --all-packages --group fuzz

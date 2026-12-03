@@ -123,7 +123,8 @@ def _refusal_detail(body: bytes, token: str | None) -> str | None:
     """
     try:
         payload = json.loads(body)
-    except ValueError:
+    except (ValueError, RecursionError):
+        # RecursionError: json gives up on deeply nested arrays or objects.
         return None
     detail = payload.get("detail") if isinstance(payload, dict) else None
     if not isinstance(detail, str):
@@ -546,9 +547,15 @@ class NetBoxInventoryProvider(InventoryProvider):
             stamp = datetime.fromisoformat(marker)
         except ValueError:
             return marker
-        earlier = stamp - timedelta(seconds=grace)
+        try:
+            earlier = stamp - timedelta(seconds=grace)
+        except OverflowError:
+            # The window reaches before year 1: read from the earliest time there is.
+            earlier = datetime.min.replace(tzinfo=stamp.tzinfo)
         if stamp.tzinfo is not None and marker.endswith("Z"):
-            return earlier.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+            # Not strftime: its %Y writes year 1 as "1" on glibc, not "0001".
+            naive = earlier.astimezone(UTC).replace(tzinfo=None)
+            return naive.isoformat(timespec="microseconds") + "Z"
         return earlier.isoformat()
 
     @staticmethod
@@ -999,7 +1006,8 @@ class NetBoxInventoryProvider(InventoryProvider):
                             body = await self._read_capped(resp, context.operation)
                         try:
                             data = json.loads(body)
-                        except ValueError as exc:
+                        except (ValueError, RecursionError) as exc:
+                            # RecursionError: json gives up on deep nesting.
                             raise InventoryProviderError.from_exception(
                                 provider_id=self.id,
                                 provider_type=self.provider_type,
@@ -1100,7 +1108,8 @@ class NetBoxInventoryProvider(InventoryProvider):
                 ProviderErrorCode.SCHEMA_VALIDATION_FAILED,
                 "NetBox pagination URL must stay on the configured provider origin",
                 operation,
-                safe_details={"host": target.hostname},
+                # No host detail: NetBox chose it, and it can carry the token
+                # (https://<token>.example/), which this check runs before reading.
             )
         return url
 
@@ -1371,8 +1380,13 @@ class NetBoxInventoryProvider(InventoryProvider):
             candidate = _optional_str(item.get(key))
             if not candidate:
                 continue
-            parsed = urlparse(candidate)
-            if self._origin(parsed) != self._origin(urlparse(str(self.config.url))):
+            try:
+                parsed = urlparse(candidate)
+                same_origin = self._origin(parsed) == self._origin(urlparse(str(self.config.url)))
+            except ValueError:
+                # A port out of range or a broken IPv6 literal: no link rather than no read.
+                continue
+            if not same_origin:
                 continue
             path = parsed.path.replace("/api/", "/", 1) if key == "url" else parsed.path
             public = urlparse(str(self.config.public_url or self.config.url))

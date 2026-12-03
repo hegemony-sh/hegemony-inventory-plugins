@@ -297,3 +297,13 @@ def _load_yaml(path: Path) -> Any:
             # SafeLoader scalar constructors can fail outside YAMLError and
             # include raw record values in their exception messages.
             raise yaml.YAMLError("Invalid YAML scalar") from None
+        except RecursionError:
+            raise yaml.YAMLError("YAML nested too deeply") from None
+        except yaml.MarkedYAMLError as exc:
+            # The parser names the file by its path on the worker and quotes the
+            # offending source line; keep only where the problem is.
+            mark = exc.problem_mark or exc.context_mark
+            where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
+            raise yaml.YAMLError(f"Invalid YAML{where}") from None
+        except yaml.YAMLError:
+            raise yaml.YAMLError("Invalid YAML") from None

@@ -144,9 +144,10 @@ class GitInventoryDeviceV1(BaseModel):
 
     @field_validator("site", "role", mode="before")
     @classmethod
-    def strip_optional_text(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
+    def strip_optional_text(cls, value: object) -> object:
+        if not isinstance(value, str):
+            # None stays None; anything else is left for the str field to refuse.
+            return value
         stripped = value.strip()
         return stripped or None
 
