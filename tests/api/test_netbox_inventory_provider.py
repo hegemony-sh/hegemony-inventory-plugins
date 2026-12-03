@@ -2648,3 +2648,39 @@ async def test_shared_discovery_authenticates_each_connection_and_keeps_custom_f
         _provider({"url": "https://another.example/"}).discovery_cache_key
         != _provider().discovery_cache_key
     )
+
+
+_DEEPLY_NESTED_JSON = b"[" * 100_000 + b"]" * 100_000
+
+
+@pytest.mark.asyncio
+async def test_netbox_deeply_nested_reply_is_a_schema_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=_DEEPLY_NESTED_JSON)
+
+    _install_transport(monkeypatch, httpx.MockTransport(handler))
+
+    provider = _provider(token="netbox-token")
+    with pytest.raises(InventoryProviderError) as exc_info:
+        await provider.list_objects(
+            "interface",
+            limit=10,
+            context=ProviderCallContext(
+                provider_id="netbox:primary",
+                operation="read_objects",
+                query_hash="deep-json",
+                config_version=1,
+            ),
+        )
+
+    envelope = exc_info.value.envelope
+    assert envelope.code == ProviderErrorCode.SCHEMA_VALIDATION_FAILED
+    assert envelope.message == "NetBox response was not valid JSON"
+
+
+def test_netbox_refusal_detail_ignores_deeply_nested_json() -> None:
+    # The refusal path reads at most 4 KiB, which some Python builds already
+    # nest too deeply for json; a longer body shows the guard on any build.
+    assert netbox_provider_module._refusal_detail(_DEEPLY_NESTED_JSON, None) is None

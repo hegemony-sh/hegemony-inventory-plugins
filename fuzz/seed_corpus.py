@@ -97,6 +97,8 @@ SEEDS = {
         "status=a%26b\nstatus=a%26b",
     ],
     "netbox_responses_fuzzer": [
+        # A reply nested deeper than json can parse.
+        "device\n200 " + "[" * 16000,
         # A status of three Unicode digits that int() does not accept.
         "device\n\u00b200 {}",
         (

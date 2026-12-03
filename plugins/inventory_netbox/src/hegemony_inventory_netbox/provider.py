@@ -123,7 +123,8 @@ def _refusal_detail(body: bytes, token: str | None) -> str | None:
     """
     try:
         payload = json.loads(body)
-    except ValueError:
+    except (ValueError, RecursionError):
+        # RecursionError: json gives up on deeply nested arrays or objects.
         return None
     detail = payload.get("detail") if isinstance(payload, dict) else None
     if not isinstance(detail, str):
@@ -1003,7 +1004,8 @@ class NetBoxInventoryProvider(InventoryProvider):
                             body = await self._read_capped(resp, context.operation)
                         try:
                             data = json.loads(body)
-                        except ValueError as exc:
+                        except (ValueError, RecursionError) as exc:
+                            # RecursionError: json gives up on deep nesting.
                             raise InventoryProviderError.from_exception(
                                 provider_id=self.id,
                                 provider_type=self.provider_type,
