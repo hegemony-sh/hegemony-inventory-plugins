@@ -2681,7 +2681,13 @@ async def test_netbox_deeply_nested_reply_is_a_schema_error(
 
     envelope = exc_info.value.envelope
     assert envelope.code == ProviderErrorCode.SCHEMA_VALIDATION_FAILED
-    assert envelope.message == "NetBox response was not valid JSON"
+    # From Python 3.14 json gives up when the C stack runs low, not at a fixed depth:
+    # with a small stack it raises RecursionError (not valid JSON), with a large one it
+    # decodes the reply to a list (not a JSON object). Refused as a schema error either way.
+    assert envelope.message in {
+        "NetBox response was not valid JSON",
+        "NetBox response was not a JSON object",
+    }
 
 
 def test_netbox_refusal_detail_ignores_deeply_nested_json() -> None:
