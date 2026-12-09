@@ -34,10 +34,17 @@ ships as opt-in wheels:
 | [`hegemony-inventory-netbox`](https://pypi.org/project/hegemony-inventory-netbox/) | [`plugins/inventory_netbox`](plugins/inventory_netbox) | Reads devices, sites and other object families from a NetBox instance over its REST API. |
 | [`hegemony-inventory-git`](https://pypi.org/project/hegemony-inventory-git/) | [`plugins/inventory_git`](plugins/inventory_git) | Reads devices and sites from YAML files in a Git repository you already manage. |
 
-The SDK and all provider wheels are released together under one semver tag,
-`vX.Y.Z`, cut automatically when a releasable change merges to `main`.
-Provider wheels depend on the exact SDK version from the same release. The
-packages are `0.x`: while the major version is 0, a breaking change releases a
+Each release is one semver tag, `vX.Y.Z`, started by a maintainer. It bumps and
+publishes only the packages with a releasable change since the last release, and
+every provider when the SDK changes, so a package's versions can skip numbers.
+Each provider depends on the exact SDK version it was built with.
+
+The tag and a package's version are two different things. The tag names a
+snapshot of the whole repository, the one the platform pins. A package's version
+is the tag of the release that last published it, so `hegemony-inventory-git`
+0.6.3 is in Release v0.6.3 even when a later tag left it unchanged. Each Release's
+notes end with a table of every package and its version at that tag, marking the
+ones that Release published. The packages are `0.x`: while the major version is 0, a breaking change releases a
 new minor version (see [Contributing](CONTRIBUTING.md#releasing)).
 
 ## How this repository relates to Hegemony
@@ -51,8 +58,10 @@ new minor version (see [Contributing](CONTRIBUTING.md#releasing)).
   [Install From A Release](#install-from-a-release)).
 - **The platform pins a release of this repository.** Its
   `.github/plugin-pins.json` records the release tag it is built and tested
-  against and the commit that tag resolves to. A Hegemony release requires that
-  pin to be this repository's release tag `v<SDK version>`.
+  against and the commit that tag resolves to. The tag's version is the highest
+  package version at that tag: every release publishes at least one package at
+  the tag's version, while a package the release left out, the SDK included,
+  keeps its older one.
 - **The platform builds from a sibling checkout during development.** See
   [Local checkout layout](#local-checkout-layout).
 
@@ -83,7 +92,8 @@ installing so the registry reloads entry points. Do not use `--system`; Hegemony
 `/opt/venv`.
 
 The packages are on PyPI: `hegemony-inventory-sdk`, `hegemony-inventory-netbox` and
-`hegemony-inventory-git`, from release 0.6.0 on. The release workflow uploads each new
+`hegemony-inventory-git`, from release 0.6.0 on; each version of a package is
+on PyPI and in the Release of the same tag. The release workflow uploads each new
 release with trusted publishing and PEP 740 attestations, which PyPI shows next to each
 file. Outside Docker, install a provider with
 `uv pip install hegemony-inventory-netbox==X.Y.Z` or
@@ -93,13 +103,14 @@ dependencies stay as the image ships them. The example installs all providers; r
 package names for providers that deployment should not enable.
 
 ```bash
-VERSION=X.Y.Z   # a release tag without the leading v; see Compatibility
+NETBOX_VERSION=X.Y.Z   # each package's own version, not the release tag; see Compatibility
+GIT_VERSION=X.Y.Z
 API_CONTAINER=<your API container name>
 
 docker exec -u root -it "${API_CONTAINER}" \
   uv pip install --python /opt/venv/bin/python --no-deps \
-    "hegemony-inventory-netbox==${VERSION}" \
-    "hegemony-inventory-git==${VERSION}"
+    "hegemony-inventory-netbox==${NETBOX_VERSION}" \
+    "hegemony-inventory-git==${GIT_VERSION}"
 
 docker restart "${API_CONTAINER}"
 ```
@@ -110,24 +121,27 @@ Every release also carries the same wheels on its
 [GitHub Release](https://github.com/hegemony-sh/hegemony-inventory-plugins/releases), next
 to the sdists, a `SHA256SUMS` file covering both, and the SLSA provenance bundle
 `hegemony-inventory-plugins-X.Y.Z.intoto.jsonl`. Releases before 0.6.0 are only there.
-Verify downloaded wheels against `SHA256SUMS` before installing them:
+A package's wheel is in the Release of its own version, `v<version>`. Verify
+downloaded wheels against that Release's `SHA256SUMS` before installing them:
 
 ```bash
-VERSION=X.Y.Z   # a release tag without the leading v; see Compatibility
+NETBOX_VERSION=X.Y.Z   # each package's own version; its wheel is in Release v<version>
+GIT_VERSION=X.Y.Z
 API_CONTAINER=<your API container name>
 
 docker exec -u root -it "${API_CONTAINER}" bash -lc "
 set -euo pipefail
-version=${VERSION}
-base=https://github.com/hegemony-sh/hegemony-inventory-plugins/releases/download/v\${version}
+releases=https://github.com/hegemony-sh/hegemony-inventory-plugins/releases/download
 tmp=\$(mktemp -d)
 cd \"\${tmp}\"
-curl -fsSLO \"\${base}/SHA256SUMS\"
 for wheel in \
-  hegemony_inventory_netbox-\${version}-py3-none-any.whl \
-  hegemony_inventory_git-\${version}-py3-none-any.whl
+  hegemony_inventory_netbox-${NETBOX_VERSION}-py3-none-any.whl \
+  hegemony_inventory_git-${GIT_VERSION}-py3-none-any.whl
 do
-  curl -fsSLO \"\${base}/\${wheel}\"
+  version=\${wheel#*-}
+  version=\${version%%-*}
+  curl -fsSL -o SHA256SUMS \"\${releases}/v\${version}/SHA256SUMS\"
+  curl -fsSLO \"\${releases}/v\${version}/\${wheel}\"
   grep \"  \${wheel}$\" SHA256SUMS | sha256sum -c -
 done
 uv pip install --python /opt/venv/bin/python --no-deps ./*.whl
@@ -149,14 +163,15 @@ gh attestation verify hegemony_inventory_netbox-X.Y.Z-py3-none-any.whl \
 
 To verify offline, add
 `--bundle hegemony-inventory-plugins-X.Y.Z.intoto.jsonl --custom-trusted-root trusted_root.jsonl`,
-with the bundle from the release and a trusted root fetched earlier on a connected machine
+with the bundle from the Release that published the file and a trusted root fetched earlier on a connected machine
 with `gh attestation trusted-root > trusted_root.jsonl`. Releases cut while this repository
 was private have no attestation, only `SHA256SUMS`.
 
 For development, use the same release install against the dev API container:
 
 ```bash
-VERSION=X.Y.Z
+NETBOX_VERSION=X.Y.Z
+GIT_VERSION=X.Y.Z
 API_CONTAINER=hegemony-dev-api-1
 # then run one of the docker exec install blocks above
 ```
@@ -188,8 +203,20 @@ container or replacing the image.
 
 Each Hegemony release pins one release of this repository in its
 `.github/plugin-pins.json` and is built and tested against exactly that
-release. Install the release your platform pins; the newest one is on the
+release. Install the packages at the versions that release holds; the newest
+release is on the
 [Releases page](https://github.com/hegemony-sh/hegemony-inventory-plugins/releases).
+
+A release bumps only the packages that changed in it, so a package's version is
+the one in its `pyproject.toml` at the pinned tag, which can be older than the
+tag. That version was published on PyPI and as Release `v<version>`. The notes of
+the pinned Release list every package's version at that tag; to read one
+directly, for example for `hegemony-inventory-git` at `v0.6.3`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/hegemony-sh/hegemony-inventory-plugins/v0.6.3/plugins/inventory_git/pyproject.toml \
+  | grep -m1 '^version'
+```
 
 | Hegemony | hegemony-inventory-plugins |
 | --- | --- |
@@ -309,14 +336,17 @@ Run every configured pre-commit hook manually:
 task precommit
 ```
 
-Releases are cut automatically when a releasable change merges to `main`; see
-[Contributing](CONTRIBUTING.md#releasing). Do not bump versions or push tags by
-hand. `task version:set -- X.Y.Z` and `task version:verify -- vX.Y.Z` stay
-available for trying the lockstep bump locally.
+A maintainer starts a release with `task release:run`; it bumps and publishes
+only the packages with a releasable change since the last one (`task
+release:scope` lists them). See [Contributing](CONTRIBUTING.md#releasing). Do
+not bump versions or push tags by hand.
 
 ## Contributing, security and licence
 
-- Every commit needs a DCO sign-off (`git commit -s`). See
+- Every commit needs a DCO sign-off (`git commit -s`) and follows Conventional
+  Commits, because commits drive releases: a `feat`, `fix` or `perf` commit, or
+  a `git revert` (with its `This reverts commit <sha>.` line), touching a
+  package publishes a new version of it at the next release. See
   [Contributing](CONTRIBUTING.md).
 - Please follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 - Report vulnerabilities privately, as described in

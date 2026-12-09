@@ -12,8 +12,8 @@ out-of-tree provider and object-type wheels that the core platform loads at
 runtime.
 
 The SDK is on PyPI (`uv pip install hegemony-inventory-sdk==X.Y.Z` or
-`pip install hegemony-inventory-sdk==X.Y.Z`); each GitHub Release of this repository
-also carries the same wheel, the sdist, `SHA256SUMS` and the SLSA provenance bundle.
+`pip install hegemony-inventory-sdk==X.Y.Z`); the GitHub Release `vX.Y.Z` of this
+repository also carries the same wheel, the sdist, `SHA256SUMS` and the SLSA provenance bundle.
 
 A plugin depends only on this package (which depends only on `pydantic`) and
 exposes a `register(registry)` callable under the `hegemony.inventory_plugins`

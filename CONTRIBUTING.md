@@ -93,32 +93,63 @@ checked by commitlint (`commitlint.config.mjs`) on every pull request. A scope i
 optional and free-form: lower-case letters, digits and single dashes, at most 20
 characters, comma-separated without spaces (`netbox`, `sdk,docs`).
 
-Open pull requests against `main`, one change each. A merged `feat`, `fix`, `perf`
-or `revert` commit releases a new version (see [Releasing](#releasing) below), so
-write its subject for the changelog.
+Open pull requests against `main`, one change each. Commits decide releases: at
+the next release, a `feat`, `fix` or `perf` commit, or a revert, publishes a new
+version of each package whose directory it touches, and the other types publish
+nothing (see [Releasing](#releasing) below), so write its subject for the
+changelog. A revert counts only when its message carries the
+`This reverts commit <sha>.` line that `git revert` writes; a bare `revert:`
+header releases nothing. Use `docs`, `ci`, `test`, `refactor` and `chore` for
+changes that must not ship, and `fix` or `feat` only for a change to the
+packages themselves.
 
 ## Releasing
 
-A merge to `main` is a release. The `Release` workflow calls the shared
+A maintainer starts a release with `task release:run` (the `Release` workflow
+on `main`); merges collect on `main` until then. `task release:scope` shows
+beforehand what a release would bump.
+
+The workflow first lists the packages to release (`scripts/release_scope.py`):
+those with a releasable commit (see the table below) that touches the
+package's directory since the last tag, plus both providers when the SDK is one
+of them, because each provider pins the SDK's exact version. The SDK is the only
+package another package here depends on; a test in `tests/test_release_scope.py`
+fails if that changes, so a new internal dependency gets the same rule. The
+paths decide, not the scope: a commit that changes only files outside the
+package directories, such as a `fix(ci)` touching only workflows or a change to
+`scripts/`, releases nothing; a regenerated NetBox catalogue is inside
+`plugins/inventory_netbox` and releases that provider under its commit's type.
+When no package qualifies the run stops there. Otherwise it calls the shared
 [`plugin-release.yml`](https://github.com/hegemony-sh/hegemony-github-workflows)
-workflow, which runs [semantic-release](https://semantic-release.gitbook.io/):
+workflow, pinned by commit in `.github/workflows/release.yml`, which runs
+[semantic-release](https://semantic-release.gitbook.io/):
 it reads the Conventional Commits since the last tag, derives the next
-version from them, bumps every package and SDK pin (`scripts/set_version.py`),
-refreshes `uv.lock`, builds the wheels and sdists and smoke-installs the
-wheels, prepends `CHANGELOG.md`, commits `chore(release): X.Y.Z [skip ci]`,
-tags `vX.Y.Z` and publishes the wheels, the sdists and `SHA256SUMS` as the
-GitHub Release. Once that Release is published, the `pypi` job in
+version from them, sets it on the packages to release and moves each
+provider's SDK pin to the SDK's version (`scripts/set_version.py --since`),
+refreshes `uv.lock`, prepends each released package's own `CHANGELOG.md`
+(`scripts/package_changelog.py`) and the repository's, builds and
+smoke-installs every package together, keeps only the released packages'
+wheels and sdists (`scripts/prune_dist.py`), commits
+`chore(release): X.Y.Z [skip ci]`, tags `vX.Y.Z` and publishes those files and
+`SHA256SUMS` as the GitHub Release. The release notes end with a table of
+every package and its version at the tag, marking the ones the release
+publishes (`scripts/release_scope.py --notes`): the tag names a snapshot of the
+repository, and each package's version is the tag that last published it. A
+package left out keeps its version, so versions can skip numbers (a provider
+can go from 0.6.3 to 0.8.0); every release publishes at least one package at
+the tag's version, so the tag is always the highest package version at it,
+and the Hegemony platform pins the tag. Once that Release is published, the `pypi` job in
 `release.yml` uploads the same wheels and sdists to PyPI with trusted
 publishing and PEP 740 attestations, after checking them against
 `SHA256SUMS` and the released version. It runs in the `pypi` environment,
 which is limited to `main` and waits for a required reviewer; it lives in
 `release.yml` rather than the shared workflow because trusted publishing
-does not work inside a reusable workflow. There is no other manual step: do
-not bump versions or push `v*` tags by hand.
+does not work inside a reusable workflow. Do not bump versions or push `v*`
+tags by hand.
 
-| Commits since the last tag | Release |
+| Commits since the last tag (touching a package) | Release |
 |---|---|
-| `fix`, `perf`, `revert` | patch |
+| `fix`, `perf`, a revert with its `This reverts commit <sha>.` line | patch |
 | `feat` | minor |
 | breaking change (`feat!:`, `fix!:` or a `BREAKING CHANGE:` footer) | **minor, while the major is 0** |
 | `chore`, `docs`, `ci`, `test`, `refactor`, `build`, `style` | none |
@@ -146,7 +177,9 @@ from a checkout of the tag, as the shared workflow's
 [README](https://github.com/hegemony-sh/hegemony-github-workflows#recovering-a-tag-without-a-release)
 describes (`gh release create vX.Y.Z --verify-tag ... dist/*.whl
 dist/*.tar.gz dist/SHA256SUMS` after rebuilding the wheels and sdists at that
-tag, with `SHA256SUMS` covering `*.whl *.tar.gz`). That recovery does not reach PyPI: the `pypi` job runs only in a
+tag and keeping only that release's packages with
+`uv run python scripts/prune_dist.py X.Y.Z`, with `SHA256SUMS` covering
+`*.whl *.tar.gz`). That recovery does not reach PyPI: the `pypi` job runs only in a
 `Release` run that published the Release itself, so a release recovered by
 hand is on GitHub but not on PyPI.
 
