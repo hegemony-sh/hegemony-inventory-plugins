@@ -42,9 +42,11 @@ Each provider depends on the exact SDK version it was built with.
 The tag and a package's version are two different things. The tag names a
 snapshot of the whole repository, the one the platform pins. A package's version
 is the tag of the release that last published it, so `hegemony-inventory-git`
-0.6.3 is in Release v0.6.3 even when a later tag left it unchanged. Each Release's
-notes end with a table of every package and its version at that tag, marking the
-ones that Release published. The packages are `0.x`: while the major version is 0, a breaking change releases a
+0.6.3 is in Release v0.6.3 even when a later tag left it unchanged. From the
+first release that bumps only the changed packages, each Release's notes end
+with a table of every package and its version at that tag, marking the ones that
+Release published; for an older tag, read the versions from its `pyproject.toml`
+files. The packages are `0.x`: while the major version is 0, a breaking change releases a
 new minor version (see [Contributing](CONTRIBUTING.md#releasing)).
 
 ## How this repository relates to Hegemony
@@ -209,9 +211,9 @@ release is on the
 
 A release bumps only the packages that changed in it, so a package's version is
 the one in its `pyproject.toml` at the pinned tag, which can be older than the
-tag. That version was published on PyPI and as Release `v<version>`. The notes of
-the pinned Release list every package's version at that tag; to read one
-directly, for example for `hegemony-inventory-git` at `v0.6.3`:
+tag. That version was published as Release `v<version>`, and on PyPI from 0.6.0
+on. The notes of a Release made since packages are bumped one by one list every
+package's version at that tag; to read one directly, for example for `hegemony-inventory-git` at `v0.6.3`:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/hegemony-sh/hegemony-inventory-plugins/v0.6.3/plugins/inventory_git/pyproject.toml \
