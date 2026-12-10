@@ -23,14 +23,16 @@ precedence = "aggregate"
 SPDX-FileCopyrightText = "2025-2026 Rexonix s.r.o."
 SPDX-License-Identifier = "AGPL-3.0-or-later"
 
-# JSON config files (no comment syntax) and the changelog semantic-release
-# rewrites on every release: a header at its top would be pushed below the
+# JSON config files (no comment syntax) and the changelogs every release
+# prepends to: a header at the top of one would be pushed below the
 # newest entry.
 [[annotations]]
 path = [
     ".releaserc.json",
     ".github/renovate.json",
     "CHANGELOG.md",
+    "packages/*/CHANGELOG.md",
+    "plugins/*/CHANGELOG.md",
 ]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2025-2026 Rexonix s.r.o."

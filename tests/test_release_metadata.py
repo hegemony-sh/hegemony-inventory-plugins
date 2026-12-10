@@ -41,11 +41,11 @@ def _metadata(pyproject: Path) -> dict:
     return tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]
 
 
-def test_all_packages_share_one_release_version_and_provider_sdk_pin() -> None:
-    metadata = [_metadata(path) for path in PACKAGE_PYPROJECTS]
-    versions = {item["version"] for item in metadata}
-
-    assert versions == {sdk.__version__}
+def test_providers_pin_the_sdk_version_the_sdk_reports() -> None:
+    # A release bumps only the packages that changed, so the packages need not
+    # share a version; each provider pins the SDK's exact version, and the
+    # SDK's __version__ matches its own.
+    assert _metadata(PACKAGE_PYPROJECTS[0])["version"] == sdk.__version__
     for item in [_metadata(path) for path in PROVIDER_PYPROJECTS]:
         assert f"hegemony-inventory-sdk=={sdk.__version__}" in item["dependencies"]
 
