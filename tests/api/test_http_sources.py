@@ -140,13 +140,14 @@ async def test_request_reads_any_json_shape_with_its_headers(http):
     source, _ = _source(http, extra_headers=(("Accept", "application/json"),))
     async with _client(handler) as client:
         response = await source.request(
-            "/api/x/", "op", client=client, headers={"Session-Token": "abc", "Accept": "*/*"}
+            "/api/x/", "op", client=client, headers={"Session-Token": "abc", "accept": "*/*"}
         )
     assert response.data == [{"id": 1}]
     assert response.headers["content-range"] == "0-0/1"
     assert seen[0].headers["Session-Token"] == "abc"
-    # A request's own headers come last, so they win over the provider's.
-    assert seen[0].headers["Accept"] == "*/*"
+    # A request's own headers come last, so they win over the provider's, whatever
+    # the case of either name.
+    assert seen[0].headers.get_list("Accept") == ["*/*"]
 
 
 async def test_request_json_still_wants_an_object(http):

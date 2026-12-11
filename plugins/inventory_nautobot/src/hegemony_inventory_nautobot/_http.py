@@ -496,8 +496,9 @@ class HttpSource:
         """One JSON body from the source, any shape, with the response's headers.
 
         ``headers`` are sent with this request after every other header. ``send_token``
-        false sends no Authorization header, for a source that trades the token for a
-        session once and is then asked under that session. ``secrets`` are the
+        false neither resolves nor sends the stored token, for a source that trades the
+        token for a session once and is then asked under that session; a header the
+        caller or ``extra_headers`` names is still sent. ``secrets`` are the
         credentials in ``headers``, masked like the token in any reason the source gives.
         """
         product = self.settings.product
@@ -513,7 +514,9 @@ class HttpSource:
             for attempt in range(RETRY_ATTEMPTS):
                 last_attempt = attempt == RETRY_ATTEMPTS - 1
                 for auth_index, authorization in enumerate(authorization_values):
-                    sent = {"Authorization": authorization} if authorization else {}
+                    # Case-blind, so a later header replaces an earlier one however
+                    # either is spelled.
+                    sent = httpx.Headers({"Authorization": authorization} if authorization else {})
                     # Only encodings _read_capped can inflate under the cap.
                     sent["Accept-Encoding"] = "gzip, deflate"
                     sent.update(dict(self.settings.extra_headers))
