@@ -45,8 +45,12 @@ class FakePlatformServices:
         provider_type: str = "test",
         limits: InventoryLimits | None = None,
         git: GitFetcher | None = None,
+        secrets: Mapping[str, str | None] | None = None,
     ) -> None:
         self.token = token
+        #: Values for particular references, for a provider that resolves more than one;
+        #: any other reference resolves to ``token``.
+        self.secrets = dict(secrets or {})
         self.provider_id = provider_id
         self.provider_type = provider_type
         self.limits = limits or InventoryLimits(
@@ -57,6 +61,8 @@ class FakePlatformServices:
         self.git = git or FakeGitFetcher(path="/nonexistent")
 
     async def resolve_secret_ref(self, ref: SecretRef | None, *, operation: str) -> str | None:
+        if isinstance(ref, str) and ref in self.secrets:
+            return self.secrets[ref]
         return self.token
 
     async def validate_url(self, url: str, *, operation: str) -> str:

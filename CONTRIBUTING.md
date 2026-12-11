@@ -198,6 +198,28 @@ Every run drops the database schema and applies all of Nautobot's migrations
 again, which takes a few minutes; a run therefore also works after an older or
 newer Nautobot.
 
+### GLPI integration tests
+
+[`tests/integration/test_glpi_contract.py`](tests/integration/test_glpi_contract.py)
+runs the GLPI provider through the same shared contract against a real GLPI, over
+a small inventory seeded through its REST API. A plain `uv run pytest` skips it.
+The [Integration (GLPI) workflow](.github/workflows/integration-glpi.yml) runs it
+against the newest patch of GLPI 10.0, 11.0 and 12.0.
+
+[`scripts/run_glpi_integration.py`](scripts/run_glpi_integration.py) does the work
+in CI and locally. It needs Docker, and nothing else: it starts GLPI's official
+image and MariaDB on a network of their own, lets GLPI install itself, turns on
+the REST API with a fresh user token and app token, runs the tests and removes
+the containers.
+
+```bash
+task test:integration:glpi GLPI_IMAGE=ghcr.io/glpi-project/glpi:11.0.14
+```
+
+GLPI installs itself on its first start, which takes a minute or two. Pass
+`MARIADB_IMAGE=...` to pull MariaDB from another registry. To leave the containers
+running afterwards for a look, run the script itself with `--keep`.
+
 ## Commit messages and pull requests
 
 Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/),

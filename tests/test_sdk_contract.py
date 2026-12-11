@@ -40,6 +40,10 @@ MINIMAL_CONFIG: dict[str, dict[str, Any]] = {
         "url": "https://nautobot.example",
         "token_ref": "{{ secret('vault://inventory/nautobot/token') }}",
     },
+    "glpi": {
+        "url": "https://glpi.example",
+        "token_ref": "{{ secret('vault://inventory/glpi/user-token') }}",
+    },
 }
 
 

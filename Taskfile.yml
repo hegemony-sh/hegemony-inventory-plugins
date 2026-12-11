@@ -75,6 +75,15 @@ tasks:
     cmds:
       - uv run python scripts/run_nautobot_integration.py --nautobot-server {{.NAUTOBOT_SERVER}} --empty-database {{.DB}} -- {{.CLI_ARGS}}
 
+  test:integration:glpi:
+    desc: "Run the GLPI integration tests in Docker containers made for the run. Usage: task test:integration:glpi GLPI_IMAGE=ghcr.io/glpi-project/glpi:11.0.14"
+    requires:
+      vars: [GLPI_IMAGE]
+    vars:
+      MARIADB_IMAGE: '{{.MARIADB_IMAGE | default "mariadb:11.4"}}'
+    cmds:
+      - uv run python scripts/run_glpi_integration.py --glpi-image {{.GLPI_IMAGE}} --mariadb-image {{.MARIADB_IMAGE}} -- {{.CLI_ARGS}}
+
   test:verbose:
     desc: Run Python tests with verbose output
     cmds:
