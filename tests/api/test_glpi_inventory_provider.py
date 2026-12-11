@@ -600,6 +600,12 @@ async def test_a_configured_id_rule_still_scopes_a_single_read(
     assert glpi.query()["searchText[id]"] == [f"^{inside}$"]
 
 
+async def test_the_largest_glpi_id_is_asked_for(glpi):
+    glpi.routes[f"{API}/Location/4294967295"] = {"id": 4294967295, "name": "Last"}
+    obj = await _provider().get_object("glpi.location", "4294967295", context=_ctx())
+    assert obj.external_id == "4294967295"
+
+
 async def test_leading_zeros_name_the_same_object(glpi):
     glpi.routes[f"{API}/NetworkEquipment"] = _rows([_device()])
     obj = await _provider().get_object("glpi.network_equipment", "0007", context=_ctx())
@@ -617,6 +623,7 @@ async def test_leading_zeros_name_the_same_object(glpi):
         "../x",
         "٣",
         "12345678901",
+        "4294967296",
         pytest.param("9" * 5000, id="5000-digits"),
     ],
 )

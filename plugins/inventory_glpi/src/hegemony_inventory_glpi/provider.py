@@ -74,6 +74,8 @@ _AUTH_REFUSALS = (
     "ERROR_NOT_ALLOWED_IP",
     "ERROR: API disabled",
 )
+#: GLPI keys every item by an unsigned 32-bit id.
+_MAX_ID = 2**32 - 1
 _DOC_LINK = "; view documentation in your browser"
 
 
@@ -547,10 +549,10 @@ class GlpiInventoryProvider(InventoryProvider):
         # Every GLPI item is keyed by a whole number; anything else names nothing.
         if not identifier.isascii() or not identifier.isdigit():
             raise self._not_found(object_type, identifier, context.operation)
-        # Leading zeros dropped as text: int() refuses very long numbers, and no GLPI
-        # id (an unsigned 32-bit column) has more than ten digits.
+        # Leading zeros dropped as text: int() refuses very long numbers. A GLPI id is
+        # an unsigned 32-bit column; the length check keeps int() to ten digits.
         number = identifier.lstrip("0") or "0"
-        if len(number) > 10:
+        if len(number) > 10 or int(number) > _MAX_ID:
             raise self._not_found(object_type, identifier, context.operation)
         search = self._search(family, None, context.operation)
         # The id column takes one searchText, so a configured id rule is checked here
