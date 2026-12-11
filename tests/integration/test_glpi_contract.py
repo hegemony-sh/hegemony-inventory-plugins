@@ -13,6 +13,7 @@ changes what the provider reads fails here, not in an operator's sync.
 from __future__ import annotations
 
 from collections.abc import Iterator
+from contextlib import suppress
 
 import pytest
 
@@ -69,8 +70,15 @@ def glpi_provider(
 
 @pytest.fixture(scope="module")
 def seeded() -> Iterator[glpi_seed.Seeded]:
-    with glpi_seed.client() as api:
-        seeded = glpi_seed.seed_contract_data(api)
+    seeded = glpi_seed.Seeded()
+    try:
+        with glpi_seed.client() as api:
+            glpi_seed.seed_contract_data(api, seeded)
+    except BaseException:
+        # Purge what was made before the failure; the failure stays the error.
+        with suppress(Exception), glpi_seed.client() as api:
+            glpi_seed.delete_seeded(api, seeded)
+        raise
     yield seeded
     with glpi_seed.client() as api:
         glpi_seed.delete_seeded(api, seeded)
@@ -253,5 +261,7 @@ class TestGlpiProviderContract(InventoryProviderContract):
                 "glpi.location", context=context(provider, "auto_sync_objects:glpi.location")
             )
         ]
-        assert len(pages) == len(seeded.locations)
-        assert {o.external_id for page in pages for o in page} == set(seeded.locations.values())
+        assert [len(page) for page in pages] == [1] * len(seeded.locations)
+        assert sorted(o.external_id for page in pages for o in page) == sorted(
+            seeded.locations.values()
+        )

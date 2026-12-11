@@ -31,7 +31,6 @@ import argparse
 import json
 import os
 import secrets
-import socket
 import subprocess
 import sys
 import tempfile
@@ -45,8 +44,8 @@ ROOT = Path(__file__).resolve().parent.parent
 #: Test use only: a throwaway database on a network that lives for one run.
 DB_PASSWORD = "glpi-integration"
 
-# Run inside the GLPI container: print each argument encrypted with GLPI's key, the way
-# GLPI stores API tokens. GLPI 11 and 12 load GLPIKey through Composer; GLPI 10 through
+# Run inside the GLPI container: print each line of stdin encrypted with GLPI's key, the
+# way GLPI stores API tokens. Stdin, not arguments: a process listing shows arguments. GLPI 11 and 12 load GLPIKey through Composer; GLPI 10 through
 # its own autoloader.
 ENCRYPT_PHP = """<?php
 chdir('/var/www/glpi');
@@ -60,16 +59,10 @@ if (!defined('GLPI_CONFIG_DIR')) {
     define('GLPI_CONFIG_DIR', getenv('GLPI_CONFIG_DIR') ?: '/var/glpi/config');
 }
 $key = new GLPIKey();
-foreach (array_slice($argv, 1) as $value) {
+foreach (file('php://stdin', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) as $value) {
     echo $key->encrypt($value), "\\n";
 }
 """
-
-
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
 
 
 def _docker(*args: str, check: bool = True, stdin: str | None = None) -> str:
@@ -112,13 +105,53 @@ def _api_answers(url: str) -> bool:
 
 
 def _init_session(url: str, user_token: str, app_token: str) -> None:
+    """Open a session with the seeded tokens, then close it again."""
     request = urllib.request.Request(
         f"{url}/apirest.php/initSession",
         headers={"Authorization": f"user_token {user_token}", "App-Token": app_token},
     )
     with urllib.request.urlopen(request, timeout=10) as response:
-        if "session_token" not in json.load(response):
-            raise RuntimeError("GLPI opened no session with the seeded tokens")
+        session_token = json.load(response).get("session_token")
+    if not isinstance(session_token, str) or not session_token:
+        raise RuntimeError("GLPI opened no session with the seeded tokens")
+    close = urllib.request.Request(
+        f"{url}/apirest.php/killSession",
+        headers={"Session-Token": session_token, "App-Token": app_token},
+    )
+    with urllib.request.urlopen(close, timeout=10):
+        pass
+
+
+def _published_url(glpi: str) -> str:
+    """Where Docker published GLPI's port 80 on the loopback address."""
+    published = _docker("port", glpi, "80/tcp").split()
+    for address in published:
+        host, _, port = address.rpartition(":")
+        if host == "127.0.0.1" and port.isdigit():
+            return f"http://127.0.0.1:{port}"
+    raise RuntimeError(f"Docker published no loopback port for GLPI: {published}")
+
+
+def _remove(containers: tuple[str, ...], network: str) -> list[str]:
+    """Remove the containers, their anonymous volumes and the network; name what is left.
+
+    Both removals are tried whatever the first does; something never created counts
+    as removed.
+    """
+    _docker("rm", "-fv", *containers, check=False)
+    _docker("network", "rm", network, check=False)
+    left = [
+        name
+        for name in containers
+        if subprocess.run(["docker", "container", "inspect", name], capture_output=True).returncode
+        == 0
+    ]
+    if (
+        subprocess.run(["docker", "network", "inspect", network], capture_output=True).returncode
+        == 0
+    ):
+        left.append(network)
+    return left
 
 
 def _enable_api(glpi: str, db: str, user_token: str, app_token: str) -> None:
@@ -131,7 +164,7 @@ def _enable_api(glpi: str, db: str, user_token: str, app_token: str) -> None:
     finally:
         os.unlink(script.name)
     encrypted = _docker(
-        "exec", glpi, "php", "/tmp/hegemony-encrypt.php", user_token, app_token
+        "exec", "-i", glpi, "php", "/tmp/hegemony-encrypt.php", stdin=f"{user_token}\n{app_token}\n"
     ).split()
     if len(encrypted) != 2:
         raise RuntimeError("GLPI did not encrypt the tokens")
@@ -170,8 +203,6 @@ def main(argv: list[str]) -> int:
         f"hegemony-glpi-db-{run}",
         f"hegemony-glpi-{run}",
     )
-    port = _free_port()
-    url = f"http://127.0.0.1:{port}"
     user_token = secrets.token_hex(20)
     app_token = secrets.token_hex(20)
     _docker("network", "create", network)
@@ -189,7 +220,8 @@ def main(argv: list[str]) -> int:
         print(f"GLPI: starting {args.glpi_image}; it installs itself (a few minutes)", flush=True)
         _docker(
             "run", "-d", "--name", glpi, "--network", network,
-            "-p", f"127.0.0.1:{port}:80",
+            # Docker picks the free port, so none can be taken in between.
+            "-p", "127.0.0.1::80",
             "-e", f"GLPI_DB_HOST={db}",
             "-e", "GLPI_DB_PORT=3306",
             "-e", "GLPI_DB_NAME=glpi",
@@ -197,6 +229,7 @@ def main(argv: list[str]) -> int:
             "-e", f"GLPI_DB_PASSWORD={DB_PASSWORD}",
             args.glpi_image,
         )  # fmt: skip
+        url = _published_url(glpi)
         _wait("GLPI", lambda: _api_answers(url), args.timeout)
         _enable_api(glpi, db, user_token, app_token)
         _init_session(url, user_token, app_token)
@@ -209,7 +242,7 @@ def main(argv: list[str]) -> int:
             "GLPI_APP_TOKEN": app_token,
             "GLPI_VERSION": version,
         }
-        return subprocess.run(
+        code = subprocess.run(
             [
                 sys.executable,
                 "-m",
@@ -233,9 +266,14 @@ def main(argv: list[str]) -> int:
     finally:
         if args.keep:
             print(f"GLPI: left running: {glpi}, {db} on network {network}", flush=True)
+            left = []
         else:
-            _docker("rm", "-f", glpi, db, check=False)
-            _docker("network", "rm", network, check=False)
+            left = _remove((glpi, db), network)
+            if left:
+                sys.stderr.write(f"GLPI: Docker did not remove {', '.join(left)}\n")
+    # A test or setup failure stays the reason; a clean run that leaves Docker
+    # resources behind fails too.
+    return code or (1 if left else 0)
 
 
 if __name__ == "__main__":

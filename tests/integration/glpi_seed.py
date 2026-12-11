@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -37,7 +37,10 @@ def client() -> Iterator[httpx.Client]:
         try:
             yield api
         finally:
-            api.get("killSession")
+            # Best effort: GLPI expires a session on its own, and a failure to close
+            # must not replace the error that ended the block.
+            with suppress(httpx.HTTPError):
+                api.get("killSession")
 
 
 def create(api: httpx.Client, itemtype: str, payload: Mapping[str, Any]) -> str:
@@ -48,8 +51,8 @@ def create(api: httpx.Client, itemtype: str, payload: Mapping[str, Any]) -> str:
 
 
 def purge(api: httpx.Client, itemtype: str, ids: list[str]) -> None:
-    """Delete for good, not to the trash."""
-    for item_id in ids:
+    """Delete for good, not to the trash. An empty id, never created, is skipped."""
+    for item_id in filter(None, ids):
         response = api.delete(f"{itemtype}/{item_id}", params={"force_purge": "true"})
         if response.status_code >= 400 and response.status_code != 404:
             raise AssertionError(
@@ -96,24 +99,24 @@ def _with_address(
     )
 
 
-def seed_contract_data(api: httpx.Client) -> Seeded:
-    """A small, complete inventory: a location tree, three network devices, networking."""
-    seeded = Seeded()
+def seed_contract_data(api: httpx.Client, seeded: Seeded) -> Seeded:
+    """A small, complete inventory: a location tree, three network devices, networking.
 
-    def location(name: str, parent: str | None) -> str:
+    Each id is recorded in ``seeded`` as soon as GLPI gives it, so a seed that fails
+    part-way leaves a record :func:`delete_seeded` can clean up from.
+    """
+
+    def location(key: str, name: str, parent: str | None) -> str:
         payload: dict[str, Any] = {"name": name, "address": f"{name} street 1"}
         if parent:
-            payload["locations_id"] = int(parent)
-        return create(api, "Location", payload)
+            payload["locations_id"] = int(seeded.locations[parent])
+        seeded.locations[key] = create(api, "Location", payload)
+        return seeded.locations[key]
 
-    emea = location("EMEA", None)
-    nl = location("Netherlands", emea)
-    seeded.locations = {
-        "emea": emea,
-        "nl": nl,
-        "ams01": location("Amsterdam DC", nl),
-        "lon01": location("London DC", emea),
-    }
+    location("emea", "EMEA", None)
+    location("nl", "Netherlands", "emea")
+    location("ams01", "Amsterdam DC", "nl")
+    location("lon01", "London DC", "emea")
     seeded.state = create(api, "State", {"name": "Production"})
     seeded.retired = create(api, "State", {"name": "Retired"})
     seeded.manufacturer = create(api, "Manufacturer", {"name": "Example"})
@@ -125,7 +128,7 @@ def seed_contract_data(api: httpx.Client) -> Seeded:
         ("core-switch-1", "ams01", "192.0.2.2", seeded.state),
         ("edge-router-2", "lon01", "198.51.100.1", seeded.retired),
     ):
-        device = create(
+        device = seeded.devices[name] = create(
             api,
             "NetworkEquipment",
             {
@@ -143,7 +146,6 @@ def seed_contract_data(api: httpx.Client) -> Seeded:
         # which must not become the device's management address.
         _with_address(api, "NetworkEquipment", device, address, number=0)
         _with_address(api, "NetworkEquipment", device, "2001:db8::" + device, number=1)
-        seeded.devices[name] = device
         seeded.device_ips[name] = address
 
     seeded.computers["app-server-1"] = create(
@@ -157,6 +159,7 @@ def seed_contract_data(api: httpx.Client) -> Seeded:
         "NetworkEquipment",
         {"name": "template-router", "is_template": 1, "template_name": "Router template"},
     )
+    # Purged by its id from the trash too, so recorded before it moves there.
     seeded.trashed = create(api, "NetworkEquipment", {"name": "trashed-router"})
     response = api.delete(f"NetworkEquipment/{seeded.trashed}")
     if response.status_code >= 400:
@@ -187,4 +190,4 @@ def delete_seeded(api: httpx.Client, seeded: Seeded) -> None:
     purge(api, "Manufacturer", [seeded.manufacturer])
     purge(api, "State", [seeded.state, seeded.retired])
     for key in ("ams01", "lon01", "nl", "emea"):
-        purge(api, "Location", [seeded.locations[key]])
+        purge(api, "Location", [seeded.locations.get(key, "")])
