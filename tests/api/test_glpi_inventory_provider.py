@@ -268,6 +268,7 @@ def test_devices_and_sites_are_not_served_directly():
                 {"field": "name", "value": "  "},
                 {"field": "name", "lookup": "gt", "value": "1"},
                 {"field": "name", "value": ["a", "b"]},
+                {"field": "is_deleted", "value": "1"},
             )
         ),
     ],
@@ -507,6 +508,7 @@ async def test_configured_filters_and_the_query_reach_glpi(glpi):
         {"name": ["a", "b"]},  # GLPI matches one value per field
         {"name;drop": "x"},
         {"name": "a%"},
+        {"is_deleted": "1"},  # the trash is never read
     ],
 )
 async def test_a_query_glpi_cannot_express_is_malformed(glpi, query):

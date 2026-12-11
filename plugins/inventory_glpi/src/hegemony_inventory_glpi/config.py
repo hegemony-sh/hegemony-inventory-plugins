@@ -71,6 +71,9 @@ class GlpiFilterRule(BaseModel):
 
     @model_validator(mode="after")
     def validate_value(self) -> GlpiFilterRule:
+        if self.field == "is_deleted":
+            # Items in the trash are never inventory; a rule may not reach for them.
+            raise ValueError("is_deleted cannot be filtered; items in the trash are never read")
         value = self.value.strip()
         if not value:
             raise ValueError("filter values are required")

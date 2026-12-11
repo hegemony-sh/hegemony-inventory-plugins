@@ -97,7 +97,7 @@ automatically when the object-type editor loads and before every sync.
 | `glpi.network_port`, `glpi.ip_address`, `glpi.ip_network`, `glpi.vlan` | `NetworkPort`, `IPAddress`, `IPNetwork`, `Vlan` | objects |
 
 Which of them a provider reads is chosen in Hegemony, in the provider's *Object types to
-sync* selection. Templates and items in GLPI's trash are not read.
+sync* selection. Templates and items in GLPI's trash are not read, and a filter on `is_deleted` is refused.
 
 **Ids are prefixed `glpi.`** because the platform keeps one registry of object types for
 every installed plugin and refuses an id registered twice.
