@@ -81,11 +81,13 @@ def main() -> int:
         )
         failed |= result.returncode != 0
     env = dict(os.environ, COVERAGE_FILE=str(reports / ".coverage"))
+    # The floor in pyproject.toml is the unit tests' gate; a fuzz replay measures only
+    # the paths its targets reach, so its reports say what they cover and never fail.
     for arguments in (
         ["combine", str(reports)],
-        ["report", "--show-missing"],
-        ["html", "-d", str(reports / "html")],
-        ["json", "-o", str(reports / "coverage.json")],
+        ["report", "--show-missing", "--fail-under=0"],
+        ["html", "-d", str(reports / "html"), "--fail-under=0"],
+        ["json", "-o", str(reports / "coverage.json"), "--fail-under=0"],
     ):
         subprocess.run([sys.executable, "-m", "coverage", *arguments], env=env, check=True)
     return int(failed)

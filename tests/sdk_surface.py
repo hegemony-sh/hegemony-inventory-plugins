@@ -40,10 +40,18 @@ def _signature(func: Any) -> str:
     return str(inspect.signature(func))
 
 
+_PUBLIC_DUNDERS = {"__init__", "__call__"}
+
+
 def _public_methods(cls: type) -> dict[str, str]:
+    """Hand-written methods and properties a caller can reach, with their signatures."""
     methods: dict[str, str] = {}
     for name, member in vars(cls).items():
-        if name.startswith("_") and name != "__init__":
+        if name.startswith("_") and name not in _PUBLIC_DUNDERS:
+            continue
+        if isinstance(member, property):
+            getter = member.fget
+            methods[name] = "property" + (f" -> {_signature(getter)}" if getter else "")
             continue
         if isinstance(member, staticmethod | classmethod):
             member = member.__func__
@@ -52,30 +60,39 @@ def _public_methods(cls: type) -> dict[str, str]:
     return methods
 
 
+def _json_value(value: Any) -> Any:
+    """``value`` if it survives a JSON round trip unchanged, else ``None``."""
+    try:
+        return json.loads(json.dumps(value, sort_keys=True)) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
 def _describe_class(cls: type) -> dict[str, Any]:
     if issubclass(cls, enum.Enum):
         return {"kind": "enum", "members": {m.name: m.value for m in cls}}
     if dataclasses.is_dataclass(cls):
+        # A list, not a mapping: field order is the positional constructor's order,
+        # and swapping two fields breaks every caller that passes them by position.
         return {
             "kind": "dataclass",
-            "fields": {
-                f.name: {
+            "fields": [
+                {
+                    "name": f.name,
                     "type": str(f.type),
                     "required": f.default is dataclasses.MISSING
                     and f.default_factory is dataclasses.MISSING,
+                    "kw_only": bool(f.kw_only),
                 }
                 for f in dataclasses.fields(cls)
-            },
+            ],
             # The generated __init__ repeats the fields; only hand-written methods count.
             "methods": {k: v for k, v in _public_methods(cls).items() if k != "__init__"},
         }
     if issubclass(cls, BaseModel):
-        return {
-            "kind": "pydantic",
-            "fields": {
-                name: {"required": field.is_required()} for name, field in cls.model_fields.items()
-            },
-        }
+        # The whole validation schema, nested models and constraints included: what a
+        # model accepts is its contract, not only its top-level field names.
+        return {"kind": "pydantic", "schema": cls.model_json_schema()}
     if getattr(cls, "_is_protocol", False):
         return {
             "kind": "protocol",
@@ -105,8 +122,11 @@ def _describe(value: Any) -> Any:
     if isinstance(value, frozenset | set | tuple | list):
         return {"kind": "constant", "value": sorted(str(item) for item in value)}
     if isinstance(value, dict):
-        # Big lookup tables (the JSON schema, the transform registry): their keys are
-        # the contract, their bodies are documentation.
+        # Data (a JSON schema) is recorded whole; a table of callables (the transform
+        # registry) by its keys, which are what callers name.
+        data = _json_value(value)
+        if data is not None:
+            return {"kind": "mapping", "value": data}
         return {"kind": "mapping", "keys": sorted(str(key) for key in value)}
     if isinstance(value, re.Pattern):
         return {"kind": "pattern", "value": value.pattern}

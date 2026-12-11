@@ -13,6 +13,7 @@ it would refuse.
 
 from __future__ import annotations
 
+import inspect
 import json
 import subprocess
 import sys
@@ -110,7 +111,12 @@ class _RecordingRegistry:
         self.object_types: list[sdk.ObjectTypeSpec] = []
 
     def register_provider_type(self, **kwargs: Any) -> None:
-        self.provider_types.append(kwargs)
+        # Bind against the SDK's own signature, so a misspelt or retired keyword fails
+        # here as it would on the platform.
+        signature = inspect.signature(sdk.InventoryPluginRegistry.register_provider_type)
+        bound = signature.bind(self, **kwargs)
+        bound.apply_defaults()
+        self.provider_types.append({k: v for k, v in bound.arguments.items() if k != "self"})
 
     def register_object_type(self, spec: sdk.ObjectTypeSpec) -> None:
         self.object_types.append(spec)

@@ -1,33 +1,476 @@
 {
   "exports": {
     "ACCESS_CONFIG_JSON_SCHEMA": {
-      "keys": [
-        "$defs",
-        "additionalProperties",
-        "description",
-        "properties",
-        "title",
-        "type"
-      ],
-      "kind": "mapping"
+      "kind": "mapping",
+      "value": {
+        "$defs": {
+          "EnableAccessConfig": {
+            "additionalProperties": false,
+            "description": "Privilege-escalation credentials.",
+            "properties": {
+              "password_ref": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Password Ref"
+              }
+            },
+            "title": "EnableAccessConfig",
+            "type": "object"
+          },
+          "JumpHostAccessConfig": {
+            "additionalProperties": false,
+            "description": "One SSH bastion used to reach a device.",
+            "properties": {
+              "allow_legacy_ssh": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Allow Legacy Ssh"
+              },
+              "host": {
+                "anyOf": [
+                  {
+                    "maxLength": 255,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Host"
+              },
+              "password_ref": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Password Ref"
+              },
+              "port": {
+                "anyOf": [
+                  {
+                    "maximum": 65535,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Port"
+              },
+              "private_key_ref": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Private Key Ref"
+              },
+              "username_ref": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Username Ref"
+              }
+            },
+            "title": "JumpHostAccessConfig",
+            "type": "object"
+          },
+          "SSHAccessConfig": {
+            "additionalProperties": false,
+            "description": "SSH credentials and transport selection for a device.",
+            "properties": {
+              "allow_legacy_ssh": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Allow Legacy Ssh"
+              },
+              "password_ref": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Password Ref"
+              },
+              "port": {
+                "anyOf": [
+                  {
+                    "maximum": 65535,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Port"
+              },
+              "private_key_ref": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Private Key Ref"
+              },
+              "transport": {
+                "anyOf": [
+                  {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Transport"
+              },
+              "username_ref": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Username Ref"
+              }
+            },
+            "title": "SSHAccessConfig",
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Canonical JSON-compatible access configuration.",
+        "properties": {
+          "enable": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/EnableAccessConfig"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "jump_host": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/JumpHostAccessConfig"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "ssh": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SSHAccessConfig"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "title": "AccessConfigModel",
+        "type": "object"
+      }
     },
     "AccessConfig": {
       "kind": "alias",
       "value": "dict[str, typing.Any]"
     },
     "AccessConfigModel": {
-      "fields": {
-        "enable": {
-          "required": false
+      "kind": "pydantic",
+      "schema": {
+        "$defs": {
+          "EnableAccessConfig": {
+            "additionalProperties": false,
+            "description": "Privilege-escalation credentials.",
+            "properties": {
+              "password_ref": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Password Ref"
+              }
+            },
+            "title": "EnableAccessConfig",
+            "type": "object"
+          },
+          "JumpHostAccessConfig": {
+            "additionalProperties": false,
+            "description": "One SSH bastion used to reach a device.",
+            "properties": {
+              "allow_legacy_ssh": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Allow Legacy Ssh"
+              },
+              "host": {
+                "anyOf": [
+                  {
+                    "maxLength": 255,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Host"
+              },
+              "password_ref": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Password Ref"
+              },
+              "port": {
+                "anyOf": [
+                  {
+                    "maximum": 65535,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Port"
+              },
+              "private_key_ref": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Private Key Ref"
+              },
+              "username_ref": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Username Ref"
+              }
+            },
+            "title": "JumpHostAccessConfig",
+            "type": "object"
+          },
+          "SSHAccessConfig": {
+            "additionalProperties": false,
+            "description": "SSH credentials and transport selection for a device.",
+            "properties": {
+              "allow_legacy_ssh": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Allow Legacy Ssh"
+              },
+              "password_ref": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Password Ref"
+              },
+              "port": {
+                "anyOf": [
+                  {
+                    "maximum": 65535,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Port"
+              },
+              "private_key_ref": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Private Key Ref"
+              },
+              "transport": {
+                "anyOf": [
+                  {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Transport"
+              },
+              "username_ref": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Username Ref"
+              }
+            },
+            "title": "SSHAccessConfig",
+            "type": "object"
+          }
         },
-        "jump_host": {
-          "required": false
+        "additionalProperties": false,
+        "description": "Canonical JSON-compatible access configuration.",
+        "properties": {
+          "enable": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/EnableAccessConfig"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "jump_host": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/JumpHostAccessConfig"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "ssh": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SSHAccessConfig"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
         },
-        "ssh": {
-          "required": false
-        }
-      },
-      "kind": "pydantic"
+        "title": "AccessConfigModel",
+        "type": "object"
+      }
     },
     "Capability": {
       "kind": "enum",
@@ -41,36 +484,50 @@
       }
     },
     "ChangeEvent": {
-      "fields": {
-        "change_type": {
+      "fields": [
+        {
+          "kw_only": false,
+          "name": "provider_id",
           "required": true,
           "type": "str"
         },
-        "external_id": {
+        {
+          "kw_only": false,
+          "name": "resource_type",
+          "required": true,
+          "type": "ResourceType"
+        },
+        {
+          "kw_only": false,
+          "name": "external_id",
           "required": true,
           "type": "str"
         },
-        "occurred_at": {
+        {
+          "kw_only": false,
+          "name": "change_type",
+          "required": true,
+          "type": "str"
+        },
+        {
+          "kw_only": false,
+          "name": "occurred_at",
           "required": false,
           "type": "datetime | None"
         },
-        "payload": {
+        {
+          "kw_only": false,
+          "name": "payload",
           "required": false,
           "type": "dict[str, Any]"
         },
-        "provider_id": {
-          "required": true,
-          "type": "str"
-        },
-        "raw_event_id": {
+        {
+          "kw_only": false,
+          "name": "raw_event_id",
           "required": false,
           "type": "str | None"
-        },
-        "resource_type": {
-          "required": true,
-          "type": "ResourceType"
         }
-      },
+      ],
       "kind": "dataclass",
       "methods": {}
     },
@@ -83,102 +540,148 @@
       "value": "ios-xe"
     },
     "DeviceDescriptor": {
-      "fields": {
-        "access_config": {
-          "required": false,
-          "type": "AccessConfig"
-        },
-        "attributes": {
-          "required": false,
-          "type": "dict[str, Any]"
-        },
-        "descriptive": {
-          "required": false,
-          "type": "dict[str, Any]"
-        },
-        "display_name": {
-          "required": false,
-          "type": "str | None"
-        },
-        "external_id": {
-          "required": true,
-          "type": "str | None"
-        },
-        "hostname": {
-          "required": false,
-          "type": "str | None"
-        },
-        "maintenance_state": {
-          "required": false,
-          "type": "MaintenanceState | None"
-        },
-        "mgmt_host": {
+      "fields": [
+        {
+          "kw_only": false,
+          "name": "provider_id",
           "required": true,
           "type": "str"
         },
-        "mgmt_port": {
+        {
+          "kw_only": false,
+          "name": "external_id",
+          "required": true,
+          "type": "str | None"
+        },
+        {
+          "kw_only": false,
+          "name": "name",
+          "required": true,
+          "type": "str"
+        },
+        {
+          "kw_only": false,
+          "name": "mgmt_host",
+          "required": true,
+          "type": "str"
+        },
+        {
+          "kw_only": false,
+          "name": "platform",
+          "required": false,
+          "type": "str | None"
+        },
+        {
+          "kw_only": false,
+          "name": "display_name",
+          "required": false,
+          "type": "str | None"
+        },
+        {
+          "kw_only": false,
+          "name": "hostname",
+          "required": false,
+          "type": "str | None"
+        },
+        {
+          "kw_only": false,
+          "name": "mgmt_port",
           "required": false,
           "type": "int | None"
         },
-        "name": {
-          "required": true,
-          "type": "str"
-        },
-        "native_tags": {
-          "required": false,
-          "type": "tuple[str, ...]"
-        },
-        "platform": {
-          "required": false,
-          "type": "str | None"
-        },
-        "provider_id": {
-          "required": true,
-          "type": "str"
-        },
-        "role": {
-          "required": false,
-          "type": "str | None"
-        },
-        "site": {
-          "required": false,
-          "type": "SiteRef | None"
-        },
-        "source_version": {
+        {
+          "kw_only": false,
+          "name": "attributes",
           "required": false,
           "type": "dict[str, Any]"
         },
-        "tags": {
+        {
+          "kw_only": false,
+          "name": "site",
           "required": false,
-          "type": "dict[str, str]"
-        }
-      },
-      "kind": "dataclass",
-      "methods": {}
-    },
-    "DiscoveryResult": {
-      "fields": {
-        "bindings": {
-          "required": false,
-          "type": "tuple[ProjectionBinding, ...]"
+          "type": "SiteRef | None"
         },
-        "mappings": {
-          "required": false,
-          "type": "Mapping[str, ObjectFieldMapping]"
-        },
-        "object_types": {
-          "required": false,
-          "type": "tuple[ObjectTypeSpec, ...]"
-        },
-        "source_version": {
+        {
+          "kw_only": false,
+          "name": "role",
           "required": false,
           "type": "str | None"
         },
-        "warnings": {
+        {
+          "kw_only": false,
+          "name": "tags",
+          "required": false,
+          "type": "dict[str, str]"
+        },
+        {
+          "kw_only": false,
+          "name": "native_tags",
+          "required": false,
+          "type": "tuple[str, ...]"
+        },
+        {
+          "kw_only": false,
+          "name": "access_config",
+          "required": false,
+          "type": "AccessConfig"
+        },
+        {
+          "kw_only": false,
+          "name": "descriptive",
+          "required": false,
+          "type": "dict[str, Any]"
+        },
+        {
+          "kw_only": false,
+          "name": "source_version",
+          "required": false,
+          "type": "dict[str, Any]"
+        },
+        {
+          "kw_only": false,
+          "name": "maintenance_state",
+          "required": false,
+          "type": "MaintenanceState | None"
+        }
+      ],
+      "kind": "dataclass",
+      "methods": {
+        "safe_display_name": "property -> (self) -> 'str'"
+      }
+    },
+    "DiscoveryResult": {
+      "fields": [
+        {
+          "kw_only": false,
+          "name": "source_version",
+          "required": false,
+          "type": "str | None"
+        },
+        {
+          "kw_only": false,
+          "name": "object_types",
+          "required": false,
+          "type": "tuple[ObjectTypeSpec, ...]"
+        },
+        {
+          "kw_only": false,
+          "name": "mappings",
+          "required": false,
+          "type": "Mapping[str, ObjectFieldMapping]"
+        },
+        {
+          "kw_only": false,
+          "name": "bindings",
+          "required": false,
+          "type": "tuple[ProjectionBinding, ...]"
+        },
+        {
+          "kw_only": false,
+          "name": "warnings",
           "required": false,
           "type": "tuple[str, ...]"
         }
-      },
+      ],
       "kind": "dataclass",
       "methods": {}
     },
@@ -191,42 +694,56 @@
       "runtime_checkable": true
     },
     "GitWorkdir": {
-      "fields": {
-        "head_sha": {
+      "fields": [
+        {
+          "kw_only": false,
+          "name": "path",
           "required": true,
           "type": "str"
         },
-        "path": {
+        {
+          "kw_only": false,
+          "name": "head_sha",
           "required": true,
           "type": "str"
         }
-      },
+      ],
       "kind": "dataclass",
       "methods": {}
     },
     "InventoryLimits": {
-      "fields": {
-        "max_git_file_bytes": {
+      "fields": [
+        {
+          "kw_only": false,
+          "name": "max_provider_pages",
+          "required": true,
+          "type": "int"
+        },
+        {
+          "kw_only": false,
+          "name": "max_run_targets",
+          "required": true,
+          "type": "int"
+        },
+        {
+          "kw_only": false,
+          "name": "max_preview_devices",
+          "required": true,
+          "type": "int"
+        },
+        {
+          "kw_only": false,
+          "name": "max_git_files",
           "required": false,
           "type": "int"
         },
-        "max_git_files": {
+        {
+          "kw_only": false,
+          "name": "max_git_file_bytes",
           "required": false,
-          "type": "int"
-        },
-        "max_preview_devices": {
-          "required": true,
-          "type": "int"
-        },
-        "max_provider_pages": {
-          "required": true,
-          "type": "int"
-        },
-        "max_run_targets": {
-          "required": true,
           "type": "int"
         }
-      },
+      ],
       "kind": "dataclass",
       "methods": {}
     },
@@ -302,200 +819,282 @@
       "value": "^[a-z0-9][a-z0-9_.-]{0,99}$"
     },
     "ObjectDescriptor": {
-      "fields": {
-        "access_config": {
+      "fields": [
+        {
+          "kw_only": false,
+          "name": "provider_id",
+          "required": true,
+          "type": "str"
+        },
+        {
+          "kw_only": false,
+          "name": "object_type",
+          "required": true,
+          "type": "str"
+        },
+        {
+          "kw_only": false,
+          "name": "external_id",
+          "required": true,
+          "type": "str | None"
+        },
+        {
+          "kw_only": false,
+          "name": "name",
+          "required": true,
+          "type": "str"
+        },
+        {
+          "kw_only": false,
+          "name": "display_name",
+          "required": false,
+          "type": "str | None"
+        },
+        {
+          "kw_only": false,
+          "name": "attributes",
+          "required": false,
+          "type": "dict[str, Any]"
+        },
+        {
+          "kw_only": false,
+          "name": "descriptive",
+          "required": false,
+          "type": "dict[str, Any]"
+        },
+        {
+          "kw_only": false,
+          "name": "access_config",
           "required": false,
           "type": "AccessConfig"
         },
-        "attributes": {
-          "required": false,
-          "type": "dict[str, Any]"
-        },
-        "descriptive": {
-          "required": false,
-          "type": "dict[str, Any]"
-        },
-        "display_name": {
-          "required": false,
-          "type": "str | None"
-        },
-        "external_id": {
-          "required": true,
-          "type": "str | None"
-        },
-        "name": {
-          "required": true,
-          "type": "str"
-        },
-        "object_type": {
-          "required": true,
-          "type": "str"
-        },
-        "provider_id": {
-          "required": true,
-          "type": "str"
-        },
-        "relationships": {
+        {
+          "kw_only": false,
+          "name": "relationships",
           "required": false,
           "type": "tuple[ObjectRelationship, ...]"
         },
-        "source_version": {
+        {
+          "kw_only": false,
+          "name": "source_version",
           "required": false,
           "type": "dict[str, Any]"
         }
-      },
+      ],
       "kind": "dataclass",
-      "methods": {}
+      "methods": {
+        "safe_display_name": "property -> (self) -> 'str'"
+      }
     },
     "ObjectFieldMapping": {
-      "fields": {
-        "display_name_field": {
+      "fields": [
+        {
+          "kw_only": false,
+          "name": "object_type",
+          "required": true,
+          "type": "str"
+        },
+        {
+          "kw_only": false,
+          "name": "identity",
+          "required": true,
+          "type": "str"
+        },
+        {
+          "kw_only": false,
+          "name": "name_field",
+          "required": true,
+          "type": "str"
+        },
+        {
+          "kw_only": false,
+          "name": "field_map",
+          "required": false,
+          "type": "Mapping[str, str]"
+        },
+        {
+          "kw_only": false,
+          "name": "display_name_field",
           "required": false,
           "type": "str | None"
         },
-        "field_map": {
-          "required": false,
-          "type": "Mapping[str, str]"
-        },
-        "identity": {
-          "required": true,
-          "type": "str"
-        },
-        "name_field": {
-          "required": true,
-          "type": "str"
-        },
-        "object_type": {
-          "required": true,
-          "type": "str"
-        },
-        "relationships": {
+        {
+          "kw_only": false,
+          "name": "relationships",
           "required": false,
           "type": "tuple[RelationshipMapping, ...]"
         },
-        "source": {
+        {
+          "kw_only": false,
+          "name": "source",
           "required": false,
           "type": "Mapping[str, str]"
         }
-      },
+      ],
       "kind": "dataclass",
       "methods": {}
     },
     "ObjectRelationship": {
-      "fields": {
-        "rel": {
+      "fields": [
+        {
+          "kw_only": false,
+          "name": "rel",
           "required": true,
           "type": "str"
         },
-        "target_external_id": {
+        {
+          "kw_only": false,
+          "name": "target_object_type",
           "required": true,
           "type": "str"
         },
-        "target_object_type": {
+        {
+          "kw_only": false,
+          "name": "target_external_id",
           "required": true,
           "type": "str"
         }
-      },
+      ],
       "kind": "dataclass",
       "methods": {}
     },
     "ObjectTypeRelationshipSpec": {
-      "fields": {
-        "label": {
+      "fields": [
+        {
+          "kw_only": false,
+          "name": "rel",
+          "required": true,
+          "type": "str"
+        },
+        {
+          "kw_only": false,
+          "name": "target_object_type",
+          "required": true,
+          "type": "str"
+        },
+        {
+          "kw_only": false,
+          "name": "label",
           "required": false,
           "type": "str | None"
         },
-        "many": {
+        {
+          "kw_only": false,
+          "name": "many",
           "required": false,
           "type": "bool"
-        },
-        "rel": {
-          "required": true,
-          "type": "str"
-        },
-        "target_object_type": {
-          "required": true,
-          "type": "str"
         }
-      },
+      ],
       "kind": "dataclass",
       "methods": {}
     },
     "ObjectTypeSpec": {
-      "fields": {
-        "description": {
-          "required": false,
-          "type": "str | None"
-        },
-        "display_name": {
+      "fields": [
+        {
+          "kw_only": false,
+          "name": "id",
           "required": true,
           "type": "str"
         },
-        "field_schema": {
+        {
+          "kw_only": false,
+          "name": "display_name",
+          "required": true,
+          "type": "str"
+        },
+        {
+          "kw_only": false,
+          "name": "plural",
+          "required": false,
+          "type": "str | None"
+        },
+        {
+          "kw_only": false,
+          "name": "description",
+          "required": false,
+          "type": "str | None"
+        },
+        {
+          "kw_only": false,
+          "name": "group",
+          "required": false,
+          "type": "str | None"
+        },
+        {
+          "kw_only": false,
+          "name": "field_schema",
           "required": false,
           "type": "Mapping[str, Any]"
         },
-        "group": {
-          "required": false,
-          "type": "str | None"
-        },
-        "id": {
-          "required": true,
-          "type": "str"
-        },
-        "identity_keys": {
+        {
+          "kw_only": false,
+          "name": "identity_keys",
           "required": false,
           "type": "tuple[str, ...]"
         },
-        "plural": {
-          "required": false,
-          "type": "str | None"
-        },
-        "query_schema": {
-          "required": false,
-          "type": "Mapping[str, Any]"
-        },
-        "relationships": {
+        {
+          "kw_only": false,
+          "name": "relationships",
           "required": false,
           "type": "tuple[ObjectTypeRelationshipSpec, ...]"
         },
-        "ui": {
+        {
+          "kw_only": false,
+          "name": "ui",
           "required": false,
           "type": "ObjectTypeUIHints"
+        },
+        {
+          "kw_only": false,
+          "name": "query_schema",
+          "required": false,
+          "type": "Mapping[str, Any]"
         }
-      },
+      ],
       "kind": "dataclass",
       "methods": {
         "from_model": "(cls, *, id: 'str', display_name: 'str', model: 'Any', plural: 'str | None' = None, description: 'str | None' = None, group: 'str | None' = None, query_schema: 'Mapping[str, Any] | None' = None, identity_keys: 'Sequence[str]' = (), relationships: 'Sequence[ObjectTypeRelationshipSpec]' = (), ui: 'ObjectTypeUIHints | None' = None) -> 'ObjectTypeSpec'"
       }
     },
     "ObjectTypeUIHints": {
-      "fields": {
-        "columns": {
-          "required": false,
-          "type": "tuple[str, ...]"
-        },
-        "custom_component": {
+      "fields": [
+        {
+          "kw_only": false,
+          "name": "icon",
           "required": false,
           "type": "str | None"
         },
-        "default_sort": {
-          "required": false,
-          "type": "str | None"
-        },
-        "detail_layout": {
+        {
+          "kw_only": false,
+          "name": "columns",
           "required": false,
           "type": "tuple[str, ...]"
         },
-        "icon": {
+        {
+          "kw_only": false,
+          "name": "detail_layout",
+          "required": false,
+          "type": "tuple[str, ...]"
+        },
+        {
+          "kw_only": false,
+          "name": "search_fields",
+          "required": false,
+          "type": "tuple[str, ...]"
+        },
+        {
+          "kw_only": false,
+          "name": "default_sort",
           "required": false,
           "type": "str | None"
         },
-        "search_fields": {
+        {
+          "kw_only": false,
+          "name": "custom_component",
           "required": false,
-          "type": "tuple[str, ...]"
+          "type": "str | None"
         }
-      },
+      ],
       "kind": "dataclass",
       "methods": {}
     },
@@ -513,162 +1112,236 @@
       "runtime_checkable": true
     },
     "ProjectionBinding": {
-      "fields": {
-        "access_flags": {
-          "required": false,
-          "type": "Mapping[str, str]"
-        },
-        "default_access_config": {
-          "required": false,
-          "type": "Mapping[str, Any]"
-        },
-        "default_mgmt_port": {
-          "required": false,
-          "type": "int | None"
-        },
-        "descriptive": {
-          "required": false,
-          "type": "Mapping[str, str]"
-        },
-        "device_hostname": {
-          "required": false,
-          "type": "str | None"
-        },
-        "display_name": {
-          "required": false,
-          "type": "str | None"
-        },
-        "external_id_prefix": {
-          "required": false,
-          "type": "str"
-        },
-        "hostname": {
-          "required": false,
-          "type": "str | None"
-        },
-        "hostname_fallbacks": {
-          "required": false,
-          "type": "tuple[str, ...]"
-        },
-        "location": {
-          "required": false,
-          "type": "str | None"
-        },
-        "maintenance_state": {
-          "required": false,
-          "type": "str | None"
-        },
-        "maintenance_state_map": {
-          "required": false,
-          "type": "Mapping[str, str]"
-        },
-        "mgmt_port": {
-          "required": false,
-          "type": "str | None"
-        },
-        "name": {
-          "required": false,
-          "type": "str | None"
-        },
-        "native_tags": {
-          "required": false,
-          "type": "str | None"
-        },
-        "object_type": {
-          "required": true,
-          "type": "str"
-        },
-        "parent_edge": {
-          "required": false,
-          "type": "str | None"
-        },
-        "platform": {
-          "required": false,
-          "type": "str | None"
-        },
-        "secret_refs": {
-          "required": false,
-          "type": "Mapping[str, str]"
-        },
-        "serial": {
-          "required": false,
-          "type": "str | None"
-        },
-        "site_edge": {
-          "required": false,
-          "type": "str | None"
-        },
-        "tag_list": {
-          "required": false,
-          "type": "str | None"
-        },
-        "tag_prefix": {
-          "required": false,
-          "type": "str"
-        },
-        "tags": {
-          "required": false,
-          "type": "Mapping[str, str]"
-        },
-        "target": {
+      "fields": [
+        {
+          "kw_only": false,
+          "name": "target",
           "required": true,
           "type": "Literal['device', 'site']"
         },
-        "transforms": {
+        {
+          "kw_only": false,
+          "name": "object_type",
+          "required": true,
+          "type": "str"
+        },
+        {
+          "kw_only": false,
+          "name": "name",
+          "required": false,
+          "type": "str | None"
+        },
+        {
+          "kw_only": false,
+          "name": "hostname",
+          "required": false,
+          "type": "str | None"
+        },
+        {
+          "kw_only": false,
+          "name": "hostname_fallbacks",
+          "required": false,
+          "type": "tuple[str, ...]"
+        },
+        {
+          "kw_only": false,
+          "name": "display_name",
+          "required": false,
+          "type": "str | None"
+        },
+        {
+          "kw_only": false,
+          "name": "device_hostname",
+          "required": false,
+          "type": "str | None"
+        },
+        {
+          "kw_only": false,
+          "name": "mgmt_port",
+          "required": false,
+          "type": "str | None"
+        },
+        {
+          "kw_only": false,
+          "name": "default_mgmt_port",
+          "required": false,
+          "type": "int | None"
+        },
+        {
+          "kw_only": false,
+          "name": "platform",
+          "required": false,
+          "type": "str | None"
+        },
+        {
+          "kw_only": false,
+          "name": "serial",
+          "required": false,
+          "type": "str | None"
+        },
+        {
+          "kw_only": false,
+          "name": "location",
+          "required": false,
+          "type": "str | None"
+        },
+        {
+          "kw_only": false,
+          "name": "site_edge",
+          "required": false,
+          "type": "str | None"
+        },
+        {
+          "kw_only": false,
+          "name": "parent_edge",
+          "required": false,
+          "type": "str | None"
+        },
+        {
+          "kw_only": false,
+          "name": "external_id_prefix",
+          "required": false,
+          "type": "str"
+        },
+        {
+          "kw_only": false,
+          "name": "maintenance_state",
+          "required": false,
+          "type": "str | None"
+        },
+        {
+          "kw_only": false,
+          "name": "maintenance_state_map",
+          "required": false,
+          "type": "Mapping[str, str]"
+        },
+        {
+          "kw_only": false,
+          "name": "secret_refs",
+          "required": false,
+          "type": "Mapping[str, str]"
+        },
+        {
+          "kw_only": false,
+          "name": "access_flags",
+          "required": false,
+          "type": "Mapping[str, str]"
+        },
+        {
+          "kw_only": false,
+          "name": "default_access_config",
+          "required": false,
+          "type": "Mapping[str, Any]"
+        },
+        {
+          "kw_only": false,
+          "name": "tags",
+          "required": false,
+          "type": "Mapping[str, str]"
+        },
+        {
+          "kw_only": false,
+          "name": "descriptive",
+          "required": false,
+          "type": "Mapping[str, str]"
+        },
+        {
+          "kw_only": false,
+          "name": "tag_list",
+          "required": false,
+          "type": "str | None"
+        },
+        {
+          "kw_only": false,
+          "name": "native_tags",
+          "required": false,
+          "type": "str | None"
+        },
+        {
+          "kw_only": false,
+          "name": "tag_prefix",
+          "required": false,
+          "type": "str"
+        },
+        {
+          "kw_only": false,
+          "name": "transforms",
           "required": false,
           "type": "Mapping[str, Sequence[str]]"
         }
-      },
+      ],
       "kind": "dataclass",
       "methods": {}
     },
     "ProviderCallContext": {
-      "fields": {
-        "config_version": {
-          "required": false,
-          "type": "int | None"
-        },
-        "object_mapping": {
-          "required": false,
-          "type": "ObjectFieldMapping | None"
-        },
-        "object_query_schema": {
-          "required": false,
-          "type": "Mapping[str, Any]"
-        },
-        "operation": {
+      "fields": [
+        {
+          "kw_only": false,
+          "name": "provider_id",
           "required": true,
           "type": "str"
         },
-        "provider_id": {
+        {
+          "kw_only": false,
+          "name": "operation",
           "required": true,
           "type": "str"
         },
-        "query_hash": {
-          "required": false,
-          "type": "str | None"
-        },
-        "run_id": {
+        {
+          "kw_only": false,
+          "name": "run_id",
           "required": false,
           "type": "UUID | None"
         },
-        "selector_index": {
+        {
+          "kw_only": false,
+          "name": "step_id",
+          "required": false,
+          "type": "str | None"
+        },
+        {
+          "kw_only": false,
+          "name": "selector_index",
           "required": false,
           "type": "int | None"
         },
-        "since": {
+        {
+          "kw_only": false,
+          "name": "query_hash",
           "required": false,
           "type": "str | None"
         },
-        "source_version": {
+        {
+          "kw_only": false,
+          "name": "config_version",
+          "required": false,
+          "type": "int | None"
+        },
+        {
+          "kw_only": false,
+          "name": "source_version",
           "required": false,
           "type": "dict[str, Any]"
         },
-        "step_id": {
+        {
+          "kw_only": false,
+          "name": "object_mapping",
+          "required": false,
+          "type": "ObjectFieldMapping | None"
+        },
+        {
+          "kw_only": false,
+          "name": "since",
           "required": false,
           "type": "str | None"
+        },
+        {
+          "kw_only": false,
+          "name": "object_query_schema",
+          "required": false,
+          "type": "Mapping[str, Any]"
         }
-      },
+      ],
       "kind": "dataclass",
       "methods": {}
     },
@@ -686,44 +1359,62 @@
       }
     },
     "ProviderErrorEnvelope": {
-      "fields": {
-        "cause_chain": {
-          "required": false,
-          "type": "list[str]"
+      "fields": [
+        {
+          "kw_only": false,
+          "name": "provider_id",
+          "required": true,
+          "type": "str"
         },
-        "code": {
+        {
+          "kw_only": false,
+          "name": "provider_type",
+          "required": true,
+          "type": "str"
+        },
+        {
+          "kw_only": false,
+          "name": "operation",
+          "required": true,
+          "type": "str"
+        },
+        {
+          "kw_only": false,
+          "name": "code",
           "required": true,
           "type": "ProviderErrorCode"
         },
-        "message": {
+        {
+          "kw_only": false,
+          "name": "message",
           "required": true,
           "type": "str"
         },
-        "operation": {
-          "required": true,
-          "type": "str"
-        },
-        "provider_id": {
-          "required": true,
-          "type": "str"
-        },
-        "provider_type": {
-          "required": true,
-          "type": "str"
-        },
-        "resource_type": {
-          "required": false,
-          "type": "str | None"
-        },
-        "retryable": {
+        {
+          "kw_only": false,
+          "name": "retryable",
           "required": false,
           "type": "bool"
         },
-        "safe_details": {
+        {
+          "kw_only": false,
+          "name": "resource_type",
+          "required": false,
+          "type": "str | None"
+        },
+        {
+          "kw_only": false,
+          "name": "cause_chain",
+          "required": false,
+          "type": "list[str]"
+        },
+        {
+          "kw_only": false,
+          "name": "safe_details",
           "required": false,
           "type": "dict[str, Any]"
         }
-      },
+      ],
       "kind": "dataclass",
       "methods": {
         "to_dict": "(self) -> 'dict[str, Any]'"
@@ -734,80 +1425,110 @@
       "value": "collections.abc.Callable[..., hegemony_inventory_sdk.provider.InventoryProvider]"
     },
     "ProviderTestResult": {
-      "fields": {
-        "error": {
-          "required": false,
-          "type": "dict[str, Any] | None"
-        },
-        "latency_ms": {
-          "required": false,
-          "type": "int | None"
-        },
-        "message": {
-          "required": false,
-          "type": "str | None"
-        },
-        "ok": {
+      "fields": [
+        {
+          "kw_only": false,
+          "name": "ok",
           "required": true,
           "type": "bool"
         },
-        "provider_id": {
+        {
+          "kw_only": false,
+          "name": "provider_id",
           "required": true,
           "type": "str"
         },
-        "provider_type": {
+        {
+          "kw_only": false,
+          "name": "provider_type",
           "required": true,
           "type": "str"
         },
-        "safe_details": {
+        {
+          "kw_only": false,
+          "name": "latency_ms",
+          "required": false,
+          "type": "int | None"
+        },
+        {
+          "kw_only": false,
+          "name": "message",
+          "required": false,
+          "type": "str | None"
+        },
+        {
+          "kw_only": false,
+          "name": "error",
+          "required": false,
+          "type": "dict[str, Any] | None"
+        },
+        {
+          "kw_only": false,
+          "name": "safe_details",
           "required": false,
           "type": "dict[str, Any]"
         }
-      },
+      ],
       "kind": "dataclass",
       "methods": {}
     },
     "RelationshipMapping": {
-      "fields": {
-        "rel": {
+      "fields": [
+        {
+          "kw_only": false,
+          "name": "rel",
           "required": true,
           "type": "str"
         },
-        "source": {
+        {
+          "kw_only": false,
+          "name": "target_object_type",
           "required": true,
           "type": "str"
         },
-        "target_object_type": {
+        {
+          "kw_only": false,
+          "name": "source",
           "required": true,
           "type": "str"
         }
-      },
+      ],
       "kind": "dataclass",
       "methods": {}
     },
     "ResourceRef": {
-      "fields": {
-        "descriptive": {
-          "required": false,
-          "type": "dict[str, Any]"
-        },
-        "display_name": {
+      "fields": [
+        {
+          "kw_only": false,
+          "name": "provider_id",
           "required": true,
           "type": "str"
         },
-        "external_id": {
-          "required": true,
-          "type": "str"
-        },
-        "provider_id": {
-          "required": true,
-          "type": "str"
-        },
-        "resource_type": {
+        {
+          "kw_only": false,
+          "name": "resource_type",
           "required": true,
           "type": "ResourceType"
+        },
+        {
+          "kw_only": false,
+          "name": "external_id",
+          "required": true,
+          "type": "str"
+        },
+        {
+          "kw_only": false,
+          "name": "display_name",
+          "required": true,
+          "type": "str"
+        },
+        {
+          "kw_only": false,
+          "name": "descriptive",
+          "required": false,
+          "type": "dict[str, Any]"
         }
-      },
+      ],
       "kind": "dataclass",
       "methods": {}
     },
@@ -836,40 +1557,56 @@
     "SecretResolver": {
       "attributes": [],
       "kind": "protocol",
-      "methods": {},
+      "methods": {
+        "__call__": "(self, ref: 'SecretRef', *, operation: 'str') -> 'str | None'"
+      },
       "runtime_checkable": true
     },
     "SiteRef": {
-      "fields": {
-        "descriptive": {
-          "required": false,
-          "type": "dict[str, Any]"
-        },
-        "external_id": {
+      "fields": [
+        {
+          "kw_only": false,
+          "name": "provider_id",
           "required": true,
           "type": "str"
         },
-        "location": {
+        {
+          "kw_only": false,
+          "name": "external_id",
+          "required": true,
+          "type": "str"
+        },
+        {
+          "kw_only": false,
+          "name": "name",
+          "required": true,
+          "type": "str"
+        },
+        {
+          "kw_only": false,
+          "name": "parent_external_id",
           "required": false,
           "type": "str | None"
         },
-        "name": {
-          "required": true,
-          "type": "str"
-        },
-        "parent_external_id": {
+        {
+          "kw_only": false,
+          "name": "location",
           "required": false,
           "type": "str | None"
         },
-        "provider_id": {
-          "required": true,
-          "type": "str"
-        },
-        "tags": {
+        {
+          "kw_only": false,
+          "name": "tags",
           "required": false,
           "type": "dict[str, str]"
+        },
+        {
+          "kw_only": false,
+          "name": "descriptive",
+          "required": false,
+          "type": "dict[str, Any]"
         }
-      },
+      ],
       "kind": "dataclass",
       "methods": {}
     },

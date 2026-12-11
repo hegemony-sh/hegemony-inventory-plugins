@@ -84,6 +84,9 @@ branch = true
 source = ["packages", "plugins"]
 
 [tool.coverage.report]
+# The workspace and src/ directories have no __init__.py; without this, a module
+# no test imports would be left out of the total instead of counted as 0%.
+include_namespace_packages = true
 fail_under = 89
 show_missing = true
 skip_covered = true
