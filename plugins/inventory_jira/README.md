@@ -1,0 +1,203 @@
+<!--
+SPDX-FileCopyrightText: 2026 Rexonix s.r.o.
+SPDX-FileContributor: Jakub Trávník <jakub.travnik@gmail.com>
+
+SPDX-License-Identifier: AGPL-3.0-or-later
+-->
+
+# hegemony-inventory-jira
+
+Jira Assets inventory provider for **Hegemony**. Reads the object types of Jira Assets
+schemas as object families, and projects devices and sites from the object types you
+name.
+
+It is an out-of-tree plugin: it depends only on
+[`hegemony-inventory-sdk`](https://github.com/hegemony-sh/hegemony-inventory-plugins/tree/main/packages/inventory_sdk)
+and is discovered at runtime via the `hegemony.inventory_plugins` entry-point group
+(`jira = "hegemony_inventory_jira:register"`).
+
+Tested against Jira Cloud; see [Tested releases](#tested-releases).
+
+## Install
+
+Provider wheels are **opt-in**: they are not bundled in the default images. See the root
+[Install From A Release](https://github.com/hegemony-sh/hegemony-inventory-plugins/blob/main/README.md#install-from-a-release)
+guide.
+
+## Prepare Jira
+
+Assets is part of Jira Service Management, and of Jira plans that include it (Standard
+and above). The provider reads it with an Atlassian account:
+
+1. Pick the account the provider reads as. In Assets, give it the **Object schema
+   users** role (read only) on each schema to read.
+2. Create an **API token** for it at
+   [id.atlassian.com → Security → API tokens](https://id.atlassian.com/manage-profile/security/api-tokens).
+3. Store the token in a secret backend Hegemony can read.
+
+The provider talks only to the site you configure. Assets is read through the site's own
+gateway (`<site>/gateway/api/jsm/assets/workspace/<id>/v1/`), so `api.atlassian.com` is
+never contacted.
+
+## Configure
+
+Create a `jira` inventory provider (Settings → Inventory Providers, or
+`POST /inventory/providers`). The form is schema-driven, and the token field gets a
+secret picker. The connection fields match the Jira steps in `hegemony-step-plugins`.
+
+| Field | Required | Default | Notes |
+|---|---|---|---|
+| `url` | yes | — | The Jira site, e.g. `https://example.atlassian.net`. Must be `https://` unless `allow_insecure_auth` is set |
+| `auth_type` | no | `basic` | `basic`: email and API token. `bearer`: a token sent as `Authorization: Bearer` |
+| `username` | for `basic` | — | The account's email |
+| `api_token_ref` | yes | — | Secret **reference** to the API token, e.g. `{{ secret('vault://jira/api-token') }}` — never the raw token |
+| `allow_insecure_auth` | no | `false` | Allow credentials over plain `http://` |
+| `workspace_id` | no | read from the site | The Assets workspace id |
+| `schemas` | no | every schema | Keys of the object schemas to read, e.g. `["HNET"]` |
+| `device` | no | see [Devices](#devices) | Which object type becomes devices, and from which attributes |
+| `sites` | no | `[{"object_type": "Location"}]` | Which object types become sites |
+| `verify_tls` | no | `true` | Verify the TLS certificate |
+| `status_map` | no | built-in | Maps a status name (compared in lower case) to a maintenance state: `active`, `maintenance` or `disabled` |
+| `field_map` | no | `{}` | Maps credential references (`access_config.*`) to attribute names on the device type |
+| `default_access_config` | no | `{}` | Access-config defaults applied to every device |
+| `inventory_filter` | no | `{}` | AQL filters per object type; see [Scoping what is read](#scoping-what-is-read) |
+| `public_url` | no | `url` | Browser-accessible site URL used for source links |
+| `page_size` | no | `100` | Objects requested per page (1–1000) |
+| `timeout_seconds` | no | `10` | Per-request timeout |
+| `max_response_bytes` | no | `67108864` | Largest response body this provider will read |
+
+Minimal config:
+
+```json
+{
+  "url": "https://example.atlassian.net",
+  "username": "inventory@example.com",
+  "api_token_ref": "{{ secret('vault://jira/api-token') }}",
+  "schemas": ["HNET"]
+}
+```
+
+### Run Discover once, before the first sync
+
+Assets has no fixed data model: every site builds its own schemas and object types. So
+this provider ships no list of families. **Discover** reads the configured schemas and
+makes every object type in them a family; the platform keeps what it found and hands it
+back on each read. Until then the provider refuses device and site reads with an error
+saying to run Discover. Hegemony runs discovery automatically when the object-type
+editor loads and before every sync. Run it again after adding object types or
+attributes in Assets.
+
+## What is read
+
+Every object type in the configured schemas becomes a family with the id
+`jira.<schema key>.<object type>`, in lower case with every run of other characters as
+one `_`: the type *Network Device* in schema *HNET* is `jira.hnet.network_device`.
+Abstract object types hold no objects of their own and are left out.
+
+An object's attributes are stored under keys made the same way: *Serial Number* is
+`serial_number`. When two attribute names make one key, the older attribute keeps it
+and the newer gets its Assets id appended. Each object also carries `object_key`
+(`HNET-13`), `object_id`, `created` and `updated`.
+
+| Attribute kind | Stored as |
+|---|---|
+| Text, URL, email, IP address, select | the text |
+| Integer, float, boolean | a number or `true`/`false` |
+| Status | the status name |
+| Object reference | the referenced object's label, and an edge to its id |
+| User, group and other kinds | the value Assets displays |
+| Several values allowed | a list |
+
+**External ids are Assets object ids** (`13`), which stay the same when a schema's key
+changes. A reference attribute makes an edge to the referenced object, also into a
+schema the provider does not read. For a reference that holds several objects, only the
+first makes an edge; the attribute lists every label.
+
+### Devices
+
+`device` names the object type whose objects become devices, and its attributes. The
+defaults are the names in the test schema:
+
+| Setting | Default | Platform column |
+|---|---|---|
+| `object_type` | `Network Device` | — |
+| `management_address` | `Management IPv4` | management address |
+| `management_address_fallbacks` | `["Management IPv6"]` | tried in order when it is empty |
+| `hostname` | `Hostname` | DNS name |
+| `site` | `Location` | site (a reference attribute) |
+| `status` | `Status` | maintenance state, through `status_map` |
+| `platform` | `Platform` | platform (network driver) |
+| `serial` | `Serial Number` | serial |
+| `role` | `Role` | the `role` tag |
+
+Set a field to `null` to leave its column empty, and `object_type` to `null` to project
+no devices. A device with no management address is not projected. When more than one
+configured schema has an object type of that name, write `SCHEMAKEY/Network Device`;
+discovery warns and binds none until it is unambiguous.
+
+The default `status_map` uses Assets' global statuses:
+
+| Status name | Maintenance state |
+|---|---|
+| `Closed`, `Stopped` | `disabled` |
+| `Action Needed`, `Support Requested` | `maintenance` |
+| anything else, or no status | *(left alone)* |
+
+### Sites
+
+Each entry in `sites` names an object type whose objects become sites, with `parent`
+(a reference attribute to the parent site, `Parent` by default) and `address` (`Address`
+by default). A site's external id is the family id and the object id,
+`jira.hnet.location:3`. A device hangs from the site its `site` attribute references.
+
+## Scoping what is read
+
+Without filters a provider reads every object of the families it syncs. Add an AQL
+(Assets Query Language) filter per family in `inventory_filter`:
+
+```json
+{
+  "inventory_filter": {
+    "queries": {
+      "jira.hnet.network_device": "Status = \"Active\" AND Platform IS NOT EMPTY"
+    }
+  }
+}
+```
+
+The provider reads `objectTypeId = <type> AND (<filter>)`, so a filter only narrows its
+family. A filter whose parentheses do not balance, or that has `ORDER BY`, is refused.
+Filters apply to single-object reads too, so an object outside the filter cannot be
+read by id either. Assets rejects an attribute it does not know, so a misspelled filter
+fails the sync instead of reading everything.
+
+A caller's own query names attribute keys (`{"status": "Active"}`, or a list for any of
+several values); a value may not contain `"` or `\`.
+
+## No delta reads
+
+The provider does not declare the `delta` capability yet: every sync reads each family
+in full.
+
+**Paging.** Objects are read in key order, which follows the object id, by offset until
+Assets says the last page was sent. An object created during a read lands on the last
+page; an object deleted during a read moves the later ones up by one, so the one that
+crosses a page boundary is read by the next sync.
+
+## Linking back to Jira
+
+Every object carries `descriptive.provider_url`, for example
+`https://example.atlassian.net/jira/assets/object/13`. Set `public_url` when the
+browser reaches the site at a different address than the provider.
+
+## Not yet
+
+- No delta reads (see above).
+- No writes back to Assets.
+- Jira Data Center's Assets (Insight) REST API is not supported; only Jira Cloud.
+
+## Tested releases
+
+The integration tests run the provider through the shared provider contract against a
+real Jira Cloud site, nightly and by hand on `main`, over a synthetic schema with 82
+objects. See `CONTRIBUTING.md` in the repository root for running them locally.

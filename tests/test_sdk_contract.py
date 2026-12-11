@@ -44,6 +44,11 @@ MINIMAL_CONFIG: dict[str, dict[str, Any]] = {
         "url": "https://glpi.example",
         "token_ref": "{{ secret('vault://inventory/glpi/user-token') }}",
     },
+    "jira": {
+        "url": "https://jira.example",
+        "username": "inventory@example.com",
+        "api_token_ref": "{{ secret('vault://inventory/jira/api-token') }}",
+    },
 }
 
 

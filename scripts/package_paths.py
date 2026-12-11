@@ -15,6 +15,7 @@ PACKAGE_DIRS = (
     ROOT / "plugins" / "inventory_git",
     ROOT / "plugins" / "inventory_nautobot",
     ROOT / "plugins" / "inventory_glpi",
+    ROOT / "plugins" / "inventory_jira",
 )
 
 PROVIDER_DIRS = PACKAGE_DIRS[1:]
