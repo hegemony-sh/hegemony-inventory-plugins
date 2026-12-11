@@ -1,0 +1,164 @@
+# SPDX-FileCopyrightText: 2026 Rexonix s.r.o.
+# SPDX-FileContributor: Jakub Trávník <jakub.travnik@gmail.com>
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+name: Integration (Nautobot)
+
+# The Nautobot provider against a real Nautobot of every release line we support.
+# Nautobot is installed from PyPI into an interpreter of its own, with PostgreSQL
+# and Redis as service containers; it needs no secret, so a fork's pull request runs
+# it like any other. scripts/run_nautobot_integration.py does the work, the same
+# script `task test:integration:nautobot` runs locally, and runs the shared provider
+# contract (tests/integration/test_nautobot_contract.py).
+#
+# The pinned versions run on every push to `main`, on pull requests that touch the
+# Nautobot provider, the SDK or the contract, nightly and by hand. The nightly run
+# also tries the newest Nautobot release, so a release that breaks the provider shows
+# up before a user meets it; when it passes, update the pinned list.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    paths:
+      - "packages/inventory_sdk/**"
+      - "plugins/inventory_nautobot/**"
+      - "tests/contract/**"
+      - "tests/integration/nautobot_seed.py"
+      - "tests/integration/test_nautobot_contract.py"
+      - "tests/inventory_fakes.py"
+      - "scripts/run_nautobot_integration.py"
+      - ".github/workflows/integration-nautobot.yml"
+      - "pyproject.toml"
+      - "uv.lock"
+  schedule:
+    - cron: "53 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # As in integration.yml: a newer commit supersedes a pull request's run; every
+  # other run is a result of its own.
+  group: >-
+    integration-nautobot-${{ github.event_name == 'pull_request'
+    && format('pr-{0}', github.event.pull_request.number)
+    || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PYTHON_VERSION: "3.14"
+  # Nautobot's own interpreter: every supported release runs on 3.12.
+  NAUTOBOT_PYTHON_VERSION: "3.12"
+
+jobs:
+  versions:
+    name: Choose Nautobot versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.pick.outputs.matrix }}
+    steps:
+      - name: Pinned versions, plus the newest release on the nightly run
+        id: pick
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        # The newest patch of the long-term 2.4 line and of the two newest 3.x minors.
+        # Drop a line when Nautobot stops fixing it and the provider no longer claims it.
+        run: |
+          pinned='["2.4.48","3.2.11","3.3.0"]'
+          if [ "$EVENT_NAME" = "schedule" ] || [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            latest=$(curl -fsS https://pypi.org/pypi/nautobot/json \
+              | python3 -c 'import json,sys; print(json.load(sys.stdin)["info"]["version"])')
+            matrix=$(python3 -c 'import json,sys; v=json.loads(sys.argv[1]); l=sys.argv[2]; print(json.dumps(v + ([l] if l and l not in v else [])))' "$pinned" "$latest")
+          else
+            matrix="$pinned"
+          fi
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "Nautobot versions: $matrix"
+
+  nautobot:
+    name: Nautobot ${{ matrix.nautobot }}
+    needs: versions
+    # GitHub-hosted on purpose, not vars.CI_RUNNER: a fork's pull request runs
+    # this job, and it must not run on the self-hosted host (see ci.yml).
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        nautobot: ${{ fromJSON(needs.versions.outputs.matrix) }}
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: nautobot
+          POSTGRES_PASSWORD: nautobot
+          POSTGRES_DB: nautobot
+        options: >-
+          --health-cmd "pg_isready -U nautobot -d nautobot"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+        ports:
+          - 5432:5432
+      redis:
+        image: redis:7
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+        ports:
+          - 6379:6379
+    env:
+      UV_PYTHON: "3.14"
+      NAUTOBOT_DB_HOST: localhost
+      # Fixed host ports: job-level env cannot read job.services, and a hosted
+      # runner has nothing else on them.
+      NAUTOBOT_DB_PORT: "5432"
+      NAUTOBOT_DB_NAME: nautobot
+      NAUTOBOT_DB_USER: nautobot
+      NAUTOBOT_DB_PASSWORD: nautobot
+      NAUTOBOT_REDIS_HOST: localhost
+      NAUTOBOT_REDIS_PORT: "6379"
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Python for Nautobot
+        id: nautobot-python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6
+        with:
+          python-version: ${{ env.NAUTOBOT_PYTHON_VERSION }}
+
+      - name: Install Nautobot ${{ matrix.nautobot }}
+        env:
+          NAUTOBOT_PYTHON: ${{ steps.nautobot-python.outputs.python-path }}
+          NAUTOBOT_VERSION: ${{ matrix.nautobot }}
+        run: |
+          "$NAUTOBOT_PYTHON" -m venv "$RUNNER_TEMP/nautobot-venv"
+          "$RUNNER_TEMP/nautobot-venv/bin/python" -m pip install --quiet "nautobot==$NAUTOBOT_VERSION"
+
+      - name: Set up Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@5a095e7a2014a4212f075830d4f7277575a9d098 # v7
+        with:
+          version: "0.9.28"
+
+      - name: Install dependencies
+        run: uv sync --frozen --all-packages
+
+      - name: Run integration tests
+        run: >-
+          uv run python scripts/run_nautobot_integration.py
+          --empty-database nautobot
+          --nautobot-server "$RUNNER_TEMP/nautobot-venv/bin/nautobot-server"

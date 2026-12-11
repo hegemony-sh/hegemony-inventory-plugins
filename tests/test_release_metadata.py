@@ -19,6 +19,7 @@ PACKAGE_PYPROJECTS = [
     ROOT / "packages" / "inventory_sdk" / "pyproject.toml",
     ROOT / "plugins" / "inventory_netbox" / "pyproject.toml",
     ROOT / "plugins" / "inventory_git" / "pyproject.toml",
+    ROOT / "plugins" / "inventory_nautobot" / "pyproject.toml",
 ]
 PROVIDER_PYPROJECTS = PACKAGE_PYPROJECTS[1:]
 
@@ -34,6 +35,9 @@ class RecordingRegistry:
         self.providers[kwargs["provider_type"]] = kwargs
 
     def register_object_type(self, spec: ObjectTypeSpec) -> None:
+        # The platform refuses a second registration of an id, so two plugins that
+        # both register one cannot be installed together.
+        assert spec.id not in self.object_types, f"object type {spec.id} registered twice"
         self.object_types[spec.id] = spec
 
 
@@ -67,10 +71,13 @@ def test_inventory_plugin_entry_points_are_declared() -> None:
     entries = entry_points(group="hegemony.inventory_plugins")
     by_name = {entry.name: entry for entry in entries}
 
-    assert {"netbox", "git"} <= set(by_name)
+    assert {"netbox", "git", "nautobot"} <= set(by_name)
+    # One registry for all of them, as the platform loads them: every provider can be
+    # installed beside every other.
     registry = RecordingRegistry()
-    for name in ("netbox", "git"):
+    for name in ("netbox", "git", "nautobot"):
         by_name[name].load()(registry)
 
-    assert set(registry.providers) == {"netbox", "git"}
+    assert set(registry.providers) == {"netbox", "git", "nautobot"}
     assert {"ip_prefix", "ip_address", "vlan"} <= set(registry.object_types)
+    assert {"nautobot.device", "nautobot.location"} <= set(registry.object_types)

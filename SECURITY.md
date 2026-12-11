@@ -11,7 +11,7 @@ Security reports are handled privately. Please do not open a public GitHub issue
 
 ## Scope
 
-This repository holds the Hegemony inventory SDK (`hegemony-inventory-sdk`) and the NetBox and Git inventory provider wheels (`hegemony-inventory-netbox`, `hegemony-inventory-git`). Report here a vulnerability in one of these packages: for example how a provider handles credentials or tokens, builds requests to the system it reads, or parses the data it receives.
+This repository holds the Hegemony inventory SDK (`hegemony-inventory-sdk`) and the NetBox, Nautobot and Git inventory provider wheels (`hegemony-inventory-netbox`, `hegemony-inventory-nautobot`, `hegemony-inventory-git`). Report here a vulnerability in one of these packages: for example how a provider handles credentials or tokens, builds requests to the system it reads, or parses the data it receives.
 
 A vulnerability in the Hegemony platform itself belongs to the platform's [security policy](https://github.com/hegemony-sh/hegemony/blob/main/SECURITY.md). Follow that policy's reporting instructions for platform vulnerabilities.
 
@@ -37,14 +37,14 @@ Do not send sensitive exploit details in unencrypted email or public issues.
 
 Please include as much detail as you can safely share:
 
-- Affected package (`hegemony-inventory-sdk`, `hegemony-inventory-netbox` or `hegemony-inventory-git`).
+- Affected package (`hegemony-inventory-sdk`, `hegemony-inventory-netbox`, `hegemony-inventory-nautobot` or `hegemony-inventory-git`).
 - Impact and attack scenario.
 - Reproduction steps or proof-of-concept details.
 - Affected versions or commits, the provider configuration, and the version of the system the provider reads (for example the NetBox release).
 - Whether the issue is already public or under active exploitation.
 - A safe way to contact you for follow-up.
 
-Do not include production secrets (NetBox API tokens, device credentials, Git credentials), customer data, private keys, or exploit traffic from systems you do not own or have permission to test.
+Do not include production secrets (NetBox or Nautobot API tokens, device credentials, Git credentials), customer data, private keys, or exploit traffic from systems you do not own or have permission to test.
 
 ## Response targets
 

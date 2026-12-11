@@ -36,6 +36,10 @@ MINIMAL_CONFIG: dict[str, dict[str, Any]] = {
         "url": "https://netbox.example",
         "token_ref": "{{ secret('vault://inventory/netbox/token') }}",
     },
+    "nautobot": {
+        "url": "https://nautobot.example",
+        "token_ref": "{{ secret('vault://inventory/nautobot/token') }}",
+    },
 }
 
 

@@ -13,3 +13,7 @@ b067a414035aedafcbaaa65f08c8dfae5d35b16d:fuzz/netbox_responses_fuzzer.py:generic
 
 # A made-up NetBox token in the next-link host test, as first committed.
 2b16898ef584571591351a57e68d83c3d6c8ab89:tests/api/test_netbox_inventory_provider.py:generic-api-key:2693
+
+# The Nautobot unit tests' made-up token, as first committed. The line now
+# carries the word "nautobot-token", which gitleaks does not flag.
+c5f0812a98c470336d186b6c7512273223303315:tests/api/test_nautobot_inventory_provider.py:generic-api-key:52

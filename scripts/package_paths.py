@@ -13,6 +13,7 @@ PACKAGE_DIRS = (
     ROOT / "packages" / "inventory_sdk",
     ROOT / "plugins" / "inventory_netbox",
     ROOT / "plugins" / "inventory_git",
+    ROOT / "plugins" / "inventory_nautobot",
 )
 
 PROVIDER_DIRS = PACKAGE_DIRS[1:]

@@ -170,6 +170,34 @@ paging and streaming checks to mean anything. Migrations only go
 forward: to test an older NetBox after a newer one, drop and recreate the database
 first.
 
+### Nautobot integration tests
+
+[`tests/integration/test_nautobot_contract.py`](tests/integration/test_nautobot_contract.py)
+runs the Nautobot provider through the same shared contract against a real
+Nautobot, over a small inventory seeded through its REST API. A plain
+`uv run pytest` skips it. The
+[Integration (Nautobot) workflow](.github/workflows/integration-nautobot.yml)
+runs it against the long-term 2.4 line and the two newest 3.x minor versions,
+and nightly also against the newest Nautobot release.
+
+[`scripts/run_nautobot_integration.py`](scripts/run_nautobot_integration.py)
+does the work in CI and locally. Nautobot is installed from PyPI into an
+interpreter of its own; PostgreSQL and Redis come from the environment:
+
+```bash
+python3.12 -m venv ~/venvs/nautobot
+~/venvs/nautobot/bin/pip install nautobot==3.3.0
+createdb -O nautobot nautobot_it   # a database for the tests alone
+task test:integration:nautobot NAUTOBOT_SERVER=~/venvs/nautobot/bin/nautobot-server DB=nautobot_it
+```
+
+As with NetBox, the script **empties the database** it is given (owned by
+`nautobot`, password `nautobot`; Nautobot's own `NAUTOBOT_DB_*` variables change
+that) and refuses to start unless `--empty-database` (the task's `DB`) names it.
+Every run drops the database schema and applies all of Nautobot's migrations
+again, which takes a few minutes; a run therefore also works after an older or
+newer Nautobot.
+
 ## Commit messages and pull requests
 
 Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/),

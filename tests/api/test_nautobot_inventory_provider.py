@@ -1,0 +1,468 @@
+# SPDX-FileCopyrightText: 2026 Rexonix s.r.o.
+# SPDX-FileContributor: Jakub Trávník <jakub.travnik@gmail.com>
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""Nautobot inventory provider: requests, mapping, bindings and config.
+
+The HTTP hardening (caps, retries, origin pinning) is tested once for every provider
+in ``test_http_sources.py``; this module covers what is Nautobot's own.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
+
+import httpx
+import pytest
+from pydantic import ValidationError
+
+from hegemony_inventory_nautobot import _http, build_nautobot_provider
+from hegemony_inventory_nautobot.catalogue import (
+    ALL_OBJECT_TYPE_IDS,
+    BY_ID,
+    ID_PREFIX,
+    object_type_specs,
+)
+from hegemony_inventory_nautobot.config import NautobotProviderConfig
+from hegemony_inventory_nautobot.filters import intersect_queries
+from hegemony_inventory_nautobot.provider import NautobotInventoryProvider
+from hegemony_inventory_sdk import (
+    Capability,
+    InventoryProviderError,
+    ProviderCallContext,
+    ProviderErrorCode,
+    ResourceType,
+    validate_object_type_id,
+)
+from tests.inventory_fakes import FakePlatformServices
+
+URL = "https://nautobot.example"
+TOKEN_REF = "{{ secret('vault://inventory/nautobot/token') }}"
+DEVICE_ID = "0b6e3c1e-62a5-4a0e-9b7c-3c0d1d6e2f10"
+LOCATION_ID = "5f0f2a3e-1b0c-4c8e-8a51-0d4c3a7e9b21"
+
+
+def _provider(config: dict[str, Any] | None = None) -> NautobotInventoryProvider:
+    return NautobotInventoryProvider(
+        provider_id="nautobot:primary",
+        config={"url": URL, "token_ref": TOKEN_REF, **(config or {})},
+        services=FakePlatformServices(
+            token="nautobot-token", provider_id="nautobot:primary", provider_type="nautobot"
+        ),
+    )
+
+
+def _ctx(operation: str = "op", **extra: Any) -> ProviderCallContext:
+    return ProviderCallContext(provider_id="nautobot:primary", operation=operation, **extra)
+
+
+def _device(**overrides: Any) -> dict[str, Any]:
+    record = {
+        "id": DEVICE_ID,
+        "url": f"{URL}/api/dcim/devices/{DEVICE_ID}/",
+        "display": "edge-1",
+        "name": "edge-1",
+        "serial": "S1",
+        "status": {"id": "s", "name": "Active"},
+        "role": {"id": "r", "name": "Edge"},
+        "platform": {"id": "p", "name": "IOS XE", "network_driver": "cisco_xe"},
+        "device_type": {"id": "t", "model": "Router 1000", "display": "Example Router 1000"},
+        "location": {"id": LOCATION_ID, "name": "Amsterdam DC"},
+        "tenant": None,
+        "primary_ip4": {"id": "i", "address": "10.0.0.1/32"},
+        "primary_ip6": None,
+        "tags": [{"id": "g", "name": "managed"}],
+        "custom_fields": {},
+        "last_updated": "2026-12-01T10:00:00.000000Z",
+    }
+    record.update(overrides)
+    return record
+
+
+class Recorder:
+    """A mock Nautobot: records each request and answers from ``routes``."""
+
+    def __init__(self, routes: dict[str, Any] | None = None) -> None:
+        self.requests: list[httpx.Request] = []
+        self.routes = routes or {}
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        for prefix, answer in self.routes.items():
+            if request.url.path == prefix:
+                return answer(request) if callable(answer) else httpx.Response(200, json=answer)
+        return httpx.Response(404, json={"detail": "Not found."})
+
+    def query(self, index: int = -1) -> dict[str, list[str]]:
+        return parse_qs(urlsplit(str(self.requests[index].url)).query)
+
+
+@pytest.fixture
+def nautobot(monkeypatch) -> Recorder:
+    recorder = Recorder()
+    real = httpx.AsyncClient
+
+    def factory(**kwargs: Any) -> httpx.AsyncClient:
+        return real(transport=httpx.MockTransport(recorder), **kwargs)
+
+    monkeypatch.setattr(_http.httpx, "AsyncClient", factory)
+    return recorder
+
+
+# -- catalogue ------------------------------------------------------------------------
+
+
+def test_every_object_type_is_prefixed_and_valid():
+    assert ALL_OBJECT_TYPE_IDS
+    for type_id in ALL_OBJECT_TYPE_IDS:
+        assert type_id.startswith(ID_PREFIX)
+        validate_object_type_id(type_id)
+    specs = object_type_specs()
+    assert sorted(spec.id for spec in specs) == sorted(ALL_OBJECT_TYPE_IDS)
+
+
+def test_relationships_point_at_catalogued_families():
+    for family in BY_ID.values():
+        for relationship in family.mapping.relationships:
+            assert relationship.target_object_type in BY_ID, (family.id, relationship)
+
+
+def test_devices_and_sites_are_not_served_directly():
+    provider = _provider()
+    supported = {
+        str(r.value if isinstance(r, ResourceType) else r) for r in provider.supported_resources
+    }
+    assert ResourceType.DEVICE.value not in supported
+    assert ResourceType.SITE.value not in supported
+    assert {Capability.READ, Capability.DISCOVER, Capability.DELTA} <= set(provider.capabilities)
+
+
+# -- config ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"url": URL, "token_ref": "plain-token"},
+        {"url": URL, "token_ref": TOKEN_REF, "field_map": {"unknown": "x"}},
+        {
+            "url": URL,
+            "token_ref": TOKEN_REF,
+            "inventory_filter": {
+                "queries": {"nautobot.device": [{"field": "a&b", "lookup": "exact", "value": "1"}]}
+            },
+        },
+    ],
+)
+def test_bad_config_is_refused(config):
+    with pytest.raises(ValidationError):
+        NautobotProviderConfig.model_validate(config)
+
+
+@pytest.mark.parametrize("key", ["device", "nautobot.devices", "netbox.device"])
+def test_a_filter_key_naming_no_family_is_refused(key):
+    """Otherwise the rules would be ignored and the read would widen to everything."""
+    with pytest.raises(ValidationError, match="nautobot.device"):
+        NautobotProviderConfig.model_validate(
+            {
+                "url": URL,
+                "token_ref": TOKEN_REF,
+                "inventory_filter": {"queries": {key: [{"field": "tags", "value": "x"}]}},
+            }
+        )
+
+
+def test_status_map_keys_are_lower_cased():
+    config = NautobotProviderConfig.model_validate(
+        {"url": URL, "token_ref": TOKEN_REF, "status_map": {"Active": "active"}}
+    )
+    assert config.status_map == {"active": "active"}
+
+
+# -- reads ----------------------------------------------------------------------------
+
+
+async def test_list_reads_at_depth_one_in_a_stable_order(nautobot):
+    nautobot.routes["/api/dcim/devices/"] = {"results": [_device()], "next": None}
+    provider = _provider({"page_size": 50})
+    [obj] = await provider.list_objects("nautobot.device", context=_ctx())
+    query = nautobot.query()
+    assert query["depth"] == ["1"]
+    assert query["limit"] == ["50"]
+    assert query["sort"] == ["created,id"]
+    assert nautobot.requests[0].headers["Authorization"] == "Token nautobot-token"
+    assert obj.object_type == "nautobot.device"
+    assert obj.external_id == DEVICE_ID
+    assert obj.attributes["status"] == "Active"
+    assert obj.attributes["platform"] == "cisco_xe"
+    assert obj.attributes["primary_ip4"] == "10.0.0.1/32"
+    assert obj.descriptive["provider_url"] == f"{URL}/dcim/devices/{DEVICE_ID}/"
+    assert obj.source_version["marker"] == "2026-12-01T10:00:00.000000Z"
+    edges = {edge.rel: edge for edge in obj.relationships}
+    assert edges["location"].target_object_type == "nautobot.location"
+    assert edges["location"].target_external_id == LOCATION_ID
+
+
+async def test_a_link_off_the_origin_is_dropped(nautobot):
+    nautobot.routes["/api/dcim/devices/"] = {
+        "results": [_device(url="https://evil.example/api/dcim/devices/x/")],
+        "next": None,
+    }
+    [obj] = await _provider().list_objects("nautobot.device", context=_ctx())
+    assert "provider_url" not in obj.descriptive
+
+
+async def test_configured_filters_reach_nautobot(nautobot):
+    nautobot.routes["/api/dcim/devices/"] = {"results": [], "next": None}
+    provider = _provider(
+        {
+            "inventory_filter": {
+                "queries": {
+                    "nautobot.device": [
+                        {"field": "name", "lookup": "starts_with", "value": "edge-"},
+                        {"field": "tags", "lookup": "exact", "value": ["a", "b"]},
+                        {"field": "status", "lookup": "not", "value": "Planned"},
+                    ]
+                }
+            }
+        }
+    )
+    await provider.list_objects("nautobot.device", context=_ctx())
+    query = nautobot.query()
+    assert query["name__isw"] == ["edge-"]
+    assert query["tags"] == ["a", "b"]
+    assert query["status__n"] == ["Planned"]
+
+
+@pytest.mark.parametrize(
+    ("grace", "since", "expected"),
+    [
+        (0, "2026-12-01T10:00:00.000000Z", "2026-12-01T10:00:00.000000Z"),
+        (300, "2026-12-01T10:00:00.000000Z", "2026-12-01T09:55:00.000000Z"),
+        (300, "not-a-date", "not-a-date"),
+    ],
+)
+async def test_delta_reads_ask_for_records_at_or_after_the_marker(nautobot, grace, since, expected):
+    nautobot.routes["/api/dcim/devices/"] = {"results": [], "next": None}
+    provider = _provider({"delta_grace_seconds": grace})
+    async for _ in provider.iter_object_pages("nautobot.device", context=_ctx(since=since)):
+        pass
+    assert nautobot.query()["last_updated__gte"] == [expected]
+
+
+async def test_get_object_reads_the_detail_route(nautobot):
+    nautobot.routes[f"/api/dcim/devices/{DEVICE_ID}/"] = _device()
+    obj = await _provider().get_object("nautobot.device", DEVICE_ID, context=_ctx())
+    assert obj.external_id == DEVICE_ID
+    assert nautobot.query()["depth"] == ["1"]
+
+
+async def test_get_object_in_a_scoped_family_goes_through_the_filters(nautobot):
+    nautobot.routes["/api/dcim/devices/"] = {"results": [], "next": None}
+    provider = _provider(
+        {
+            "inventory_filter": {
+                "queries": {
+                    "nautobot.device": [{"field": "role", "lookup": "exact", "value": "edge"}]
+                }
+            }
+        }
+    )
+    with pytest.raises(InventoryProviderError) as raised:
+        await provider.get_object("nautobot.device", DEVICE_ID, context=_ctx())
+    assert raised.value.envelope.code == ProviderErrorCode.NOT_FOUND
+    query = nautobot.query()
+    assert query["id"] == [DEVICE_ID]
+    assert query["role"] == ["edge"]
+
+
+@pytest.mark.parametrize("external_id", ["987654321", "", "../status", "x" * 40])
+async def test_an_id_that_is_not_a_uuid_is_not_found_without_asking(nautobot, external_id):
+    with pytest.raises(InventoryProviderError) as raised:
+        await _provider().get_object("nautobot.device", external_id, context=_ctx())
+    assert raised.value.envelope.code == ProviderErrorCode.NOT_FOUND
+    assert nautobot.requests == []
+
+
+@pytest.mark.parametrize("call", ["query_devices", "list_sites", "list", "get"])
+async def test_devices_and_sites_must_be_read_as_families(nautobot, call):
+    provider = _provider()
+    with pytest.raises(InventoryProviderError) as raised:
+        if call == "query_devices":
+            await provider.query_devices("", context=_ctx())
+        elif call == "list_sites":
+            await provider.list_sites(context=_ctx())
+        elif call == "list":
+            await provider.list(ResourceType.DEVICE, context=_ctx())
+        else:
+            await provider.get(ResourceType.SITE, LOCATION_ID, context=_ctx())
+    assert raised.value.envelope.code == ProviderErrorCode.SCHEMA_VALIDATION_FAILED
+    assert "Discover" in raised.value.envelope.message
+    assert nautobot.requests == []
+
+
+async def test_an_unknown_family_is_refused(nautobot):
+    with pytest.raises(InventoryProviderError):
+        await _provider().list_objects("nautobot.nothing", context=_ctx())
+    assert nautobot.requests == []
+
+
+# -- connection test and discovery ----------------------------------------------------
+
+
+async def test_connection_reports_the_release(nautobot):
+    nautobot.routes["/api/status/"] = {"nautobot-version": "3.3.0"}
+    result = await _provider().test_connection(context=_ctx("test_connection"))
+    assert result.ok
+    assert result.safe_details == {"nautobot_version": "3.3.0"}
+    assert result.message == "Nautobot 3.3.0 connection succeeded"
+
+
+async def test_connection_failure_is_reported(nautobot):
+    nautobot.routes["/api/status/"] = lambda request: httpx.Response(
+        403, json={"detail": "Invalid token"}
+    )
+    result = await _provider().test_connection(context=_ctx("test_connection"))
+    assert not result.ok
+    assert result.error is not None
+    assert result.error["code"] == ProviderErrorCode.AUTH_FAILED.value
+
+
+async def test_discovery_binds_devices_and_locations(nautobot):
+    nautobot.routes["/api/status/"] = {"nautobot-version": "2.4.20"}
+    provider = _provider({"status_map": {"planned": "disabled"}, "tag_key_prefix": "nb:"})
+    discovery = await provider.discover(context=_ctx("discover"))
+    assert discovery.source_version == "2.4.20"
+    assert set(discovery.mappings) == set(ALL_OBJECT_TYPE_IDS)
+    bindings = {binding.target: binding for binding in discovery.bindings}
+    device, site = bindings["device"], bindings["site"]
+    assert device.object_type == "nautobot.device"
+    assert site.object_type == "nautobot.location"
+    assert device.site_edge == "location"
+    assert site.parent_edge == "parent"
+    assert device.maintenance_state_map["planned"] == "disabled"
+    assert device.tag_prefix == "nb:"
+    assert list(device.transforms["maintenance_state"]) == ["lower"]
+    # Refreshed from the current config, without a new discovery.
+    refreshed = provider.configured_projection_bindings(["nautobot.device"])
+    assert [b.object_type for b in refreshed] == ["nautobot.device"]
+
+
+def test_the_builder_makes_a_provider():
+    """Registration itself is covered against the real registry in test_release_metadata."""
+    provider = build_nautobot_provider(
+        provider_id="nautobot:x",
+        config={"url": URL, "token_ref": TOKEN_REF},
+        services=FakePlatformServices(
+            token="t", provider_id="nautobot:x", provider_type="nautobot"
+        ),
+    )
+    assert isinstance(provider, NautobotInventoryProvider)
+
+
+# -- filter intersection --------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("queries", "expected"),
+    [
+        (("status=Active", "role=edge"), {"status": ["Active"], "role": ["edge"]}),
+        (("status=Active&status=Planned", "status=Active"), {"status": ["Active"]}),
+        (("status__n=Planned", "status__n=Offline"), {"status__n": ["Planned", "Offline"]}),
+        (("tags=a", "tags=b"), {"tags": ["a", "b"]}),
+        (("position__gte=1&position__gte=5", "position__gte=3"), {"position__gte": ["3"]}),
+        (("position__lt=10", "position__lt=4&position__lt=8"), {"position__lt": ["8"]}),
+        (
+            ("last_updated__gte=2026-01-01T00:00:00", "last_updated__gte=2026-02-01T00:00:00"),
+            {"last_updated__gte": ["2026-02-01T00:00:00"]},
+        ),
+        (("name__ic=edge", "name__ic=edge&name__ic=core"), {"name__ic": ["edge"]}),
+    ],
+)
+def test_intersect_queries_keeps_every_restriction(queries, expected):
+    assert parse_qs(intersect_queries(*queries)) == expected
+
+
+@pytest.mark.parametrize(
+    "queries",
+    [
+        ("status=Active", "status=Planned"),
+        ("name__ic=edge", "name__ic=core"),
+        ("position__gte=1", "position__gte=2026-01-01"),
+        ("position__gte=abc", "position__gte=1"),
+        ("position__gte=NaN", "position__gte=1"),
+        ("last_updated__gte=2026-01-01T00:00:00", "last_updated__gte=2026-01-02T00:00:00Z"),
+    ],
+)
+def test_intersect_queries_refuses_what_nautobot_cannot_express(queries):
+    with pytest.raises(ValueError):
+        intersect_queries(*queries)
+
+
+async def test_a_query_conflicting_with_the_filters_is_malformed(nautobot):
+    provider = _provider(
+        {
+            "inventory_filter": {
+                "queries": {
+                    "nautobot.device": [{"field": "status", "lookup": "exact", "value": "Active"}]
+                }
+            }
+        }
+    )
+    with pytest.raises(InventoryProviderError) as raised:
+        await provider.list_objects(
+            "nautobot.device", {"status": "Planned", "skip": None}, context=_ctx()
+        )
+    assert raised.value.envelope.code == ProviderErrorCode.MALFORMED_QUERY
+    assert nautobot.requests == []
+
+
+async def test_interfaces_have_no_delta_filter_and_are_read_in_full(nautobot):
+    """Nautobot's interface endpoints answer last_updated__gte with 400."""
+    nautobot.routes["/api/dcim/interfaces/"] = {
+        "results": [
+            {
+                "id": DEVICE_ID,
+                "name": "Gi0/0",
+                "display": "Gi0/0",
+                "last_updated": "2026-12-01T10:00:00.000000Z",
+            }
+        ],
+        "next": None,
+    }
+    pages = [
+        page
+        async for page in _provider().iter_object_pages(
+            "nautobot.interface", context=_ctx(since="2026-12-01T10:00:00.000000Z")
+        )
+    ]
+    assert "last_updated__gte" not in nautobot.query()
+    assert "marker" not in pages[0][0].source_version
+
+
+async def test_an_address_links_to_its_namespace_through_its_parent(nautobot):
+    """Nautobot 2.4 serves an address's own namespace write-only, so it is never read."""
+    namespace = "9d1c2b3a-4e5f-4a6b-8c7d-0e1f2a3b4c5d"
+    nautobot.routes["/api/ipam/ip-addresses/"] = {
+        "results": [
+            {
+                "id": DEVICE_ID,
+                "address": "10.0.0.1/32",
+                "display": "10.0.0.1/32",
+                "parent": {
+                    "id": LOCATION_ID,
+                    "prefix": "10.0.0.0/16",
+                    "namespace": {"id": namespace, "object_type": "ipam.namespace"},
+                },
+            }
+        ],
+        "next": None,
+    }
+    [obj] = await _provider().list_objects("nautobot.ip_address", context=_ctx())
+    edges = {edge.rel: edge for edge in obj.relationships}
+    assert edges["namespace"].target_object_type == "nautobot.namespace"
+    assert edges["namespace"].target_external_id == namespace
+    assert edges["parent"].target_external_id == LOCATION_ID
+    assert obj.attributes["parent"] == "10.0.0.0/16"

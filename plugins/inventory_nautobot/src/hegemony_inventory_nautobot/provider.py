@@ -1,0 +1,390 @@
+# SPDX-FileCopyrightText: 2026 Rexonix s.r.o.
+# SPDX-FileContributor: Jakub Trávník <jakub.travnik@gmail.com>
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""Nautobot inventory provider."""
+
+from __future__ import annotations
+
+import builtins
+import uuid
+from collections.abc import AsyncIterator, Iterable, Mapping
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from time import monotonic
+from typing import Any
+from urllib.parse import quote, urlencode
+
+from hegemony_inventory_sdk import (
+    Capability,
+    DeviceDescriptor,
+    DiscoveryResult,
+    InventoryProvider,
+    InventoryProviderError,
+    ObjectDescriptor,
+    PlatformServices,
+    ProjectionBinding,
+    ProviderCallContext,
+    ProviderErrorCode,
+    ProviderTestResult,
+    ResourceRef,
+    ResourceType,
+    SiteRef,
+    map_record,
+)
+
+from ._http import HttpSettings, HttpSource
+from .bindings import bindings_for
+from .catalogue import ALL_OBJECT_TYPE_IDS, BY_ID, OBJECT_TYPES, NautobotObjectType
+from .config import NautobotProviderConfig
+from .filters import LOOKUP_SUFFIX, intersect_queries
+
+#: Records are read with each related object nested once; see catalogue.py.
+_DEPTH = "1"
+#: The order every listing asks for. Nautobot keys objects by random UUIDs, so ordering
+#: by id alone would scatter a record inserted mid-listing across pages; ``created`` only
+#: grows, so a concurrent insert lands on the last page, and ``id`` breaks the ties that
+#: objects created by one migration share. Both go in one comma-separated ``sort``:
+#: Nautobot (through Django REST framework) reads only the last ``sort`` parameter.
+_ORDERING = (("sort", "created,id"),)
+
+
+def _query_to_expr(query: Mapping[str, Any] | None) -> str:
+    """A query mapping as a querystring; a sequence repeats its key, ``None`` is dropped."""
+    if not query:
+        return ""
+    pairs: list[tuple[str, str]] = []
+    for key, value in query.items():
+        if value is None:
+            continue
+        if isinstance(value, list | tuple | set):
+            pairs.extend((str(key), str(item)) for item in value if item is not None)
+        else:
+            pairs.append((str(key), str(value)))
+    return urlencode(pairs)
+
+
+def _is_uuid(value: str) -> bool:
+    try:
+        uuid.UUID(value)
+    except ValueError:
+        return False
+    return True
+
+
+class NautobotInventoryProvider(InventoryProvider):
+    provider_type = "nautobot"
+    capabilities = frozenset(
+        {Capability.READ, Capability.QUERY, Capability.DISCOVER, Capability.DELTA}
+    )
+    # Devices and sites are projected from the nautobot.device and nautobot.location
+    # families, so the platform must not ask for them through query_devices/list_sites.
+    supported_resources = frozenset(ALL_OBJECT_TYPE_IDS)
+    config_schema = NautobotProviderConfig.model_json_schema()
+
+    def __init__(
+        self, *, provider_id: str, config: dict[str, Any], services: PlatformServices
+    ) -> None:
+        self.id = provider_id
+        self.config = NautobotProviderConfig.model_validate(config or {})
+        self._services = services
+        self._http = HttpSource(
+            HttpSettings(
+                product="Nautobot",
+                base_url=str(self.config.url),
+                token_ref=self.config.token_ref,
+                auth_schemes=("Token",),
+                verify_tls=self.config.verify_tls,
+                timeout_seconds=self.config.timeout_seconds,
+                max_response_bytes=self.config.max_response_bytes,
+                public_url=str(self.config.public_url) if self.config.public_url else None,
+                extra_headers=(("Accept", "application/json"),),
+            ),
+            provider_id=provider_id,
+            provider_type=self.provider_type,
+            services=services,
+        )
+
+    # -- devices and sites are object families ----------------------------------------
+
+    def configured_projection_bindings(
+        self, object_types: Iterable[str]
+    ) -> tuple[ProjectionBinding, ...]:
+        """The bindings for these families, rebuilt from the current configuration.
+
+        Status map, credential fields and tag prefix are ordinary provider settings and
+        take effect on the next sync rather than being frozen into a discovery.
+        """
+        return bindings_for(self.config, object_types=object_types)
+
+    async def list(
+        self,
+        resource_type: ResourceType,
+        query: Mapping[str, Any] | None = None,
+        *,
+        limit: int | None = None,
+        cursor: str | None = None,
+        context: ProviderCallContext,
+    ) -> builtins.list[ResourceRef]:
+        if resource_type in (ResourceType.DEVICE, ResourceType.SITE):
+            raise self._read_them_as_objects(context.operation)
+        return []
+
+    async def get(
+        self, resource_type: ResourceType, external_id: str, *, context: ProviderCallContext
+    ) -> DeviceDescriptor | SiteRef | ResourceRef:
+        if resource_type in (ResourceType.DEVICE, ResourceType.SITE):
+            raise self._read_them_as_objects(context.operation)
+        raise self._http.error(
+            ProviderErrorCode.MALFORMED_QUERY,
+            f"Nautobot does not serve resource type {resource_type}",
+            context.operation,
+        )
+
+    async def query_devices(
+        self, expr: str, *, limit: int | None = None, context: ProviderCallContext
+    ) -> builtins.list[DeviceDescriptor]:
+        raise self._read_them_as_objects(context.operation)
+
+    async def list_sites(
+        self, *, limit: int | None = None, context: ProviderCallContext
+    ) -> builtins.list[SiteRef]:
+        raise self._read_them_as_objects(context.operation)
+
+    def _read_them_as_objects(self, operation: str) -> InventoryProviderError:
+        """Devices and locations are families; the platform projects them from the rows.
+
+        A loud refusal rather than an empty answer, which would let a sync succeed while
+        refreshing nothing.
+        """
+        return self._http.error(
+            ProviderErrorCode.SCHEMA_VALIDATION_FAILED,
+            "This Nautobot provider reads devices and locations as object families and "
+            "the platform writes them from the stored rows. Run Discover on this "
+            "provider once so it can say which families those are.",
+            operation,
+        )
+
+    # -- object families ------------------------------------------------------------
+
+    def _family(self, object_type: str, operation: str) -> NautobotObjectType:
+        family = BY_ID.get(object_type)
+        if family is None:
+            raise self._http.error(
+                ProviderErrorCode.MALFORMED_QUERY,
+                f"Nautobot object type {object_type} is not supported",
+                operation,
+            )
+        return family
+
+    async def list_objects(
+        self,
+        object_type: str,
+        query: Mapping[str, Any] | None = None,
+        *,
+        limit: int | None = None,
+        cursor: str | None = None,
+        context: ProviderCallContext,
+    ) -> builtins.list[ObjectDescriptor]:
+        if object_type not in BY_ID:
+            return await super().list_objects(
+                object_type, query, limit=limit, cursor=cursor, context=context
+            )
+        family = self._family(object_type, context.operation)
+        path = self._list_path(family, _query_to_expr(query), context)
+        items = await self._http.paginated(
+            path,
+            context.operation,
+            page_limit=self._services.limits.max_provider_pages,
+            # None means a complete listing; a preview passes its own cap.
+            result_limit=limit,
+        )
+        return [self._describe(family, item) for item in items]
+
+    async def iter_object_pages(
+        self,
+        object_type: str,
+        query: Mapping[str, Any] | None = None,
+        *,
+        context: ProviderCallContext,
+    ) -> AsyncIterator[builtins.list[ObjectDescriptor]]:
+        if object_type not in BY_ID:
+            yield await super().list_objects(object_type, query, context=context)
+            return
+        family = self._family(object_type, context.operation)
+        path = self._list_path(family, _query_to_expr(query), context)
+        async for items in self._http.iter_pages(
+            path, context.operation, page_limit=self._services.limits.max_provider_pages
+        ):
+            yield [self._describe(family, item) for item in items]
+
+    async def get_object(
+        self, object_type: str, external_id: str, *, context: ProviderCallContext
+    ) -> ObjectDescriptor:
+        """One object, read through its family's filters when the family has any.
+
+        Nautobot's detail route takes no filters, so a scoped family resolves the id
+        through the filtered list instead: an object outside the provider's scope is
+        then indistinguishable from one that does not exist.
+        """
+        if object_type not in BY_ID:
+            return await super().get_object(object_type, external_id, context=context)
+        family = self._family(object_type, context.operation)
+        identifier = str(external_id).strip()
+        if not _is_uuid(identifier):
+            # Every Nautobot object is keyed by a UUID, so anything else names nothing.
+            # Asking would only earn a 400 that reads like a malformed query.
+            raise self._http.error(
+                ProviderErrorCode.NOT_FOUND,
+                f"Nautobot {object_type} {identifier!r} was not found",
+                context.operation,
+            )
+        scope = self._scope(family, context.operation)
+        if not scope:
+            payload = await self._http.request_json(
+                f"{family.endpoint}{quote(identifier, safe='')}/?depth={_DEPTH}",
+                context.operation,
+            )
+        else:
+            matches = await self._http.paginated(
+                self._list_path(family, urlencode({"id": identifier}), context),
+                context.operation,
+                page_limit=self._services.limits.max_provider_pages,
+                result_limit=1,
+            )
+            if not matches:
+                raise self._http.error(
+                    ProviderErrorCode.NOT_FOUND,
+                    f"Nautobot {object_type} {identifier} was not found within this "
+                    "provider's filters",
+                    context.operation,
+                )
+            payload = matches[0]
+        return self._describe(family, payload)
+
+    def _scope(self, family: NautobotObjectType, operation: str) -> str:
+        """The filters this provider always applies to ``family``: built in and configured."""
+        query = family.base_query
+        for rule in self.config.inventory_filter.queries.get(family.id, ()):
+            parameter = f"{rule.field}{LOOKUP_SUFFIX[rule.lookup]}"
+            query = self._intersect(
+                query, urlencode({parameter: rule.value}, doseq=True), operation=operation
+            )
+        return query
+
+    def _intersect(self, *queries: str, operation: str) -> str:
+        try:
+            return intersect_queries(*queries)
+        except ValueError as exc:
+            raise self._http.error(ProviderErrorCode.MALFORMED_QUERY, str(exc), operation) from exc
+
+    def _list_path(
+        self, family: NautobotObjectType, expr: str, context: ProviderCallContext
+    ) -> str:
+        """The first page of ``family``, scoped, sized, ordered and at the read depth."""
+        query = self._intersect(
+            self._scope(family, context.operation), expr, operation=context.operation
+        )
+        if context.since and family.delta:
+            # __gte, not __gt: two objects saved in the same instant share a stamp, and
+            # excluding the boundary would drop whichever the previous read missed.
+            query = self._intersect(
+                query,
+                urlencode({"last_updated__gte": self._since_with_grace(context.since)}),
+                operation=context.operation,
+            )
+        controls = [("limit", str(self.config.page_size)), ("depth", _DEPTH), *_ORDERING]
+        tail = urlencode(controls)
+        return f"{family.endpoint}?{query}&{tail}" if query else f"{family.endpoint}?{tail}"
+
+    def _since_with_grace(self, marker: str) -> str:
+        """The marker moved back by ``delta_grace_seconds``, in the marker's own spelling.
+
+        ``last_updated`` is stamped when a save begins, not when it commits, so a long
+        transaction can carry a stamp older than the marker the previous pass recorded.
+        A marker this provider cannot parse is handed back unchanged rather than
+        dropped, which would turn a delta into a full read without saying so.
+        """
+        grace = self.config.delta_grace_seconds
+        if not grace:
+            return marker
+        try:
+            stamp = datetime.fromisoformat(marker)
+        except ValueError:
+            return marker
+        try:
+            earlier = stamp - timedelta(seconds=grace)
+        except OverflowError:
+            earlier = datetime.min.replace(tzinfo=stamp.tzinfo)
+        if stamp.tzinfo is not None and marker.endswith("Z"):
+            naive = earlier.astimezone(UTC).replace(tzinfo=None)
+            return naive.isoformat(timespec="microseconds") + "Z"
+        return earlier.isoformat()
+
+    def _describe(self, family: NautobotObjectType, item: Mapping[str, Any]) -> ObjectDescriptor:
+        """One record as a descriptor, with its source link and delta marker."""
+        descriptor = map_record(item, family.mapping, provider_id=self.id)
+        descriptive = dict(descriptor.descriptive)
+        link = self._http.provider_url([(item.get("url"), True)])
+        if link:
+            descriptive["provider_url"] = link
+        source_version = dict(descriptor.source_version)
+        marker = item.get("last_updated")
+        if family.delta and isinstance(marker, str) and marker:
+            source_version["marker"] = marker
+        return replace(descriptor, descriptive=descriptive, source_version=source_version)
+
+    # -- connection test and discovery --------------------------------------------------
+
+    async def _status(self, operation: str) -> Mapping[str, Any]:
+        return await self._http.request_json("/api/status/", operation)
+
+    @staticmethod
+    def _version(status: Mapping[str, Any]) -> str | None:
+        version = status.get("nautobot-version")
+        return version.strip() if isinstance(version, str) and version.strip() else None
+
+    async def test_connection(self, *, context: ProviderCallContext) -> ProviderTestResult:
+        """``/api/status/``: the cheapest authenticated read, and it names the release."""
+        start = monotonic()
+        details: dict[str, Any] = {}
+        try:
+            await self._services.validate_url(str(self.config.url), operation="test_connection")
+            version = self._version(await self._status(context.operation))
+            ok, error = True, None
+            message = (
+                f"Nautobot {version} connection succeeded"
+                if version
+                else "Nautobot connection succeeded"
+            )
+            if version:
+                details["nautobot_version"] = version
+        except InventoryProviderError as exc:
+            ok, error, message = False, exc.envelope.to_dict(), exc.envelope.message
+        return ProviderTestResult(
+            ok=ok,
+            provider_id=self.id,
+            provider_type=self.provider_type,
+            latency_ms=int((monotonic() - start) * 1000),
+            message=message,
+            error=error,
+            safe_details=details,
+        )
+
+    async def discover(self, *, context: ProviderCallContext) -> DiscoveryResult:
+        """The families this instance serves, and which become devices and sites.
+
+        The catalogue is the same on every instance this provider supports; what discovery
+        adds is proof that this instance answers with these credentials, its release for
+        the platform's cache, and the projection bindings built from this provider's
+        config. Unlike the connection test, a failure is raised: the caller asked for a
+        description and there is none to give.
+        """
+        version = self._version(await self._status(context.operation))
+        return DiscoveryResult(
+            source_version=version,
+            object_types=tuple(entry.spec for entry in OBJECT_TYPES),
+            mappings={entry.id: entry.mapping for entry in OBJECT_TYPES},
+            bindings=bindings_for(self.config, object_types=ALL_OBJECT_TYPE_IDS),
+        )

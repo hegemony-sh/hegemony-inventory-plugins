@@ -6,8 +6,9 @@
 """Shared setup for the tests that need a live NetBox.
 
 ``scripts/run_netbox_integration.py`` starts one and sets ``NETBOX_URL`` and
-``NETBOX_TOKEN``; without them every test here is skipped, so a plain ``pytest``
-stays offline.
+``NETBOX_TOKEN``; without them every NetBox test here is skipped, so a plain
+``pytest`` stays offline. The Nautobot tests skip themselves the same way on
+``NAUTOBOT_URL`` and ``NAUTOBOT_TOKEN``.
 """
 
 from __future__ import annotations
@@ -29,7 +30,8 @@ def pytest_collection_modifyitems(config, items):
         reason="needs NETBOX_URL and NETBOX_TOKEN; see run_netbox_integration.py"
     )
     for item in items:
-        if "integration" in item.keywords:
+        # Other sources' modules skip themselves on their own variables.
+        if "integration" in item.keywords and item.path.name.startswith("test_netbox"):
             item.add_marker(skip)
 
 

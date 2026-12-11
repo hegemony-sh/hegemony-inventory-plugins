@@ -66,6 +66,15 @@ tasks:
     cmds:
       - uv run python scripts/run_netbox_integration.py --netbox {{.NETBOX}} --netbox-python {{.NETBOX_PYTHON}} --empty-database {{.DB}} -- {{.CLI_ARGS}}
 
+  test:integration:nautobot:
+    desc: "Run the Nautobot integration tests against an installed Nautobot; EMPTIES database DB. Usage: task test:integration:nautobot NAUTOBOT_SERVER=~/venvs/nautobot/bin/nautobot-server DB=nautobot_it"
+    requires:
+      vars: [NAUTOBOT_SERVER, DB]
+    env:
+      NAUTOBOT_DB_NAME: "{{.DB}}"
+    cmds:
+      - uv run python scripts/run_nautobot_integration.py --nautobot-server {{.NAUTOBOT_SERVER}} --empty-database {{.DB}} -- {{.CLI_ARGS}}
+
   test:verbose:
     desc: Run Python tests with verbose output
     cmds:
