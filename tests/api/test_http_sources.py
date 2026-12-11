@@ -266,6 +266,21 @@ async def test_data_after_the_compressed_stream_is_refused(http):
     assert peak < 2_000_000, peak
 
 
+@pytest.mark.parametrize("encoding", ["gzip", "deflate"])
+async def test_a_compressed_answer_cut_short_is_refused(http, encoding):
+    """All of the JSON arrived, but not the end of the stream: the answer is incomplete."""
+    whole = gzip.compress(b"{}") if encoding == "gzip" else zlib.compress(b"{}")
+    body = whole[:-8] if encoding == "gzip" else whole[:-4]  # drop the checksum trailer
+
+    def handler(request):
+        return httpx.Response(200, content=_raw(body), headers={"Content-Encoding": encoding})
+
+    source, _ = _source(http)
+    error = await _code(source, handler)
+    assert error.envelope.code == ProviderErrorCode.SCHEMA_VALIDATION_FAILED
+    assert "could not be decompressed" in error.envelope.message
+
+
 async def test_a_refusal_stops_reading_at_the_end_of_its_compressed_stream(http):
     detail = gzip.compress(json.dumps({"detail": "Invalid token"}).encode())
     body = detail + b"\x00" * 20_000_000

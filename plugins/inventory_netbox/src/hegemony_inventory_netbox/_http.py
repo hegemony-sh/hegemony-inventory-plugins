@@ -201,8 +201,14 @@ class _Inflater:
 
         That is at most the window of output the last bounded step left behind, so it is
         small; the caller still counts it against the cap.
+
+        A stream that stops before its end marker and checksum is refused: the JSON in
+        it may parse, but nothing says it is the whole answer.
         """
-        return self._decoder.flush()
+        tail = self._decoder.flush()
+        if not self._decoder.eof:
+            raise zlib.error("the compressed stream ended before its end")
+        return tail
 
 
 @dataclass(frozen=True, slots=True)
