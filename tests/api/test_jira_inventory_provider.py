@@ -292,6 +292,19 @@ def test_a_long_collision_key_survives_slug():
     assert slug(keys["31"]) == keys["31"]
 
 
+def test_a_taken_long_collision_key_still_finds_a_free_one():
+    keys = assign_keys(
+        [
+            {"id": "1", "name": "x" * 60},
+            {"id": "2", "name": "x" * 57 + "_31"},
+            {"id": "31", "name": "x" * 70},
+        ]
+    )
+    assert keys["31"] == "x" * 54 + "_31_31"
+    assert len(set(keys.values())) == 3
+    assert all(slug(key) == key for key in keys.values())
+
+
 def test_keys_stay_unique_and_the_oldest_keeps_the_plain_one():
     keys = assign_keys(
         [

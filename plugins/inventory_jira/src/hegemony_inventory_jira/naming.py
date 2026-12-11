@@ -60,11 +60,14 @@ def assign_keys(
         ident = str(item.get("id"))
         base = slug(str(item.get("name") or ""))
         key = base if base and base[0].isalnum() else f"{prefix}_{slug(ident)}"
+        stem, tries = key, 0
         while key in taken:
-            # Cut the stem so the suffix survives slug()'s length limit: a binding that
+            # The id once, then again, so every retry is a new candidate; the stem is
+            # cut so the suffix survives slug()'s length limit, since a binding that
             # names this key reads it back through slug().
-            suffix = f"_{slug(ident)}"
-            key = f"{key[: _MAX_SLUG - len(suffix)].rstrip('_')}{suffix}"
+            tries += 1
+            suffix = f"_{slug(ident)}" * tries
+            key = f"{stem[: max(_MAX_SLUG - len(suffix), 1)].rstrip('_')}{suffix}"
         taken.add(key)
         keys[ident] = key
     return keys
