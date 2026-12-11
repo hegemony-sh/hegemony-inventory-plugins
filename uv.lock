@@ -261,7 +261,7 @@ requires-dist = [
 
 [[package]]
 name = "hegemony-inventory-nautobot"
-version = "0.6.3"
+version = "0.7.0"
 source = { editable = "plugins/inventory_nautobot" }
 dependencies = [
     { name = "hegemony-inventory-sdk" },
@@ -276,7 +276,7 @@ requires-dist = [
 
 [[package]]
 name = "hegemony-inventory-netbox"
-version = "0.6.3"
+version = "0.7.0"
 source = { editable = "plugins/inventory_netbox" }
 dependencies = [
     { name = "hegemony-inventory-sdk" },

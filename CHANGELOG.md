@@ -1,3 +1,27 @@
+## [0.7.0](https://github.com/hegemony-sh/hegemony-inventory-plugins/compare/v0.6.3...v0.7.0) (2026-12-11)
+
+### Features
+
+* **nautobot:** add a Nautobot inventory provider ([c5f0812](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/c5f0812a98c470336d186b6c7512273223303315))
+
+### Bug Fixes
+
+* **nautobot,netbox:** close three gaps in the shared reader's byte cap ([3e949c9](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/3e949c936e12bfc4d85cb08d20da2366c77ccd04)), closes [#58](https://github.com/hegemony-sh/hegemony-inventory-plugins/issues/58)
+* **nautobot,netbox:** refuse a compressed answer cut off before its end ([32c7320](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/32c7320a29c6a44718b2510147ae98d0e2e9bb1c))
+* **nautobot:** inflate bodies under the cap, refuse redirects ([543f1a1](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/543f1a1d32005a0708005c4d27a8ca293fb7adce))
+* **nautobot:** sort by created,id, refuse unknown filter keys, read namespaces ([598caa0](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/598caa07723732b069a8deaa81916a646a0d4a0a))
+* **netbox:** read NetBox through the shared hardened HTTP reader ([f179e76](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/f179e76f0a20b0177f88181f59c7e3cd12ba3ec9))
+
+
+### Package versions at this tag
+
+| Package | Version | Published by this release |
+| --- | --- | --- |
+| `hegemony-inventory-sdk` | 0.6.3 |  |
+| `hegemony-inventory-netbox` | 0.7.0 | yes |
+| `hegemony-inventory-git` | 0.6.3 |  |
+| `hegemony-inventory-nautobot` | 0.7.0 | yes |
+
 ## [0.6.3](https://github.com/hegemony-sh/hegemony-inventory-plugins/compare/v0.6.2...v0.6.3) (2026-12-03)
 
 ### Bug Fixes
