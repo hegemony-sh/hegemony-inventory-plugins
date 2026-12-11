@@ -195,11 +195,10 @@ several values); a value may not contain `"` or `\`.
 The provider does not declare the `delta` capability yet: every sync reads each family
 in full.
 
-**Paging.** Objects are read in key order, which follows the object id, by offset until
-Assets says the last page was sent. An object created during a read lands on the last
-page. An object deleted during a read moves the later ones up by one, so the one that
-crosses a page boundary is missed by that sync. The next sync reads it, unless an
-earlier object is deleted during that read too.
+**Paging.** Objects are read in key order, which follows the object id. Each page asks
+for the objects after the last id already read, so an object created or deleted during a
+read never hides a live one. If Assets ever sends objects out of id order, the read
+fails rather than leave a gap.
 
 ## Linking back to Jira
 

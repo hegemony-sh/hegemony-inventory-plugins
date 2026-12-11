@@ -98,6 +98,10 @@ def _text(value: Any) -> str | None:
     return text or None
 
 
+#: Assets orders by Key, whose number is the object id: the keyed read relies on it.
+_ORDER = " order by Key asc"
+
+
 def _flag(value: Any) -> bool | None:
     """A boolean Assets sends as a bool or as the strings ``"true"``/``"false"``."""
     if isinstance(value, bool):
@@ -625,7 +629,7 @@ class JiraInventoryProvider(InventoryProvider):
                 clauses.append(f"{attribute} = {literals[0]}")
             else:
                 clauses.append(f"{attribute} IN ({', '.join(literals)})")
-        return " AND ".join(clauses) + " order by Key asc"
+        return " AND ".join(clauses) + _ORDER
 
     def _objects(self, data: Any, operation: str, page: int) -> builtins.list[Mapping[str, Any]]:
         values = data.get("values") if isinstance(data, Mapping) else None
@@ -655,16 +659,22 @@ class JiraInventoryProvider(InventoryProvider):
         *,
         size: int | None = None,
     ) -> AsyncGenerator[builtins.list[dict[str, Any]]]:
-        """Each page of records, by offset, until Assets says it sent the last one.
+        """Each page of records, by object id, until Assets says it sent the last one.
+
+        Pages are keyed, not offset: each asks for ``objectId > <last id seen>`` from
+        ``startAt=0``. With offsets, an object deleted during the read moved every later
+        one up a place and one live object was never read, so a device that still exists
+        went stale for a sync. A key order that does not follow the id, which a keyed
+        read would turn into a gap, fails the read instead.
 
         ``max_provider_pages`` raises rather than returning a short answer that looks
         complete.
         """
         size = size or self.config.page_size
         page_limit = self._services.limits.max_provider_pages
-        start = 0
+        base = query.removesuffix(_ORDER)
+        after: int | None = None
         pages = 0
-        seen: set[str] = set()
         while True:
             pages += 1
             if pages > page_limit:
@@ -674,32 +684,38 @@ class JiraInventoryProvider(InventoryProvider):
                     operation,
                     safe_details={"page": pages},
                 )
-            response = await reader.aql(query, start, size, operation)
+            keyed = base if after is None else f"{base} AND objectId > {after}"
+            response = await reader.aql(keyed + _ORDER, 0, size, operation)
             items = self._objects(response.data, operation, pages)
             fresh = []
             for item in items:
-                ident = str(_digits(item.get("id")))
-                # Kept once, whether it repeats on this page or an earlier one.
-                if ident not in seen:
-                    seen.add(ident)
-                    fresh.append(self._record(item, attributes, operation))
-            if fresh:
-                yield fresh
-            if not items:
+                ident = int(str(_digits(item.get("id"))))
+                if after is not None and ident <= after:
+                    if ident == after:
+                        continue  # the boundary again: already kept
+                    raise self._http.error(
+                        ProviderErrorCode.PAGINATION_FAILED,
+                        "Jira Assets returned objects out of id order",
+                        operation,
+                        safe_details={"page": pages},
+                    )
+                after = ident
+                fresh.append(self._record(item, attributes, operation))
+            if not fresh:
                 return
+            yield fresh
             data = response.data
             is_last = _flag(data.get("isLast"))
             if is_last is True:
                 return
-            start += len(items)
             # hasMoreResults only says the match passed Assets' 1000-object total cap:
             # a live site sends false on the first of three pages. True keeps reading.
             if is_last is None and _flag(data.get("hasMoreResults")) is not True:
-                # Without isLast, the total decides; without that, a short page. A total
-                # of 1000 or more may be the cap, so it proves nothing.
+                # Without isLast, the total (of what is left) decides; without that, a
+                # short page. A total of 1000 or more may be the cap, so proves nothing.
                 total = data.get("total")
                 if isinstance(total, int) and not isinstance(total, bool) and total < 1000:
-                    if start >= total:
+                    if len(items) >= total:
                         return
                 elif len(items) < size:
                     return

@@ -182,6 +182,10 @@ class MockAssets:
         #: Send hasMoreResults, and cap total as Assets does at this many.
         self.has_more: bool | None = None
         self.total_cap: int | None = None
+        #: Answer in id order, as Assets' key order does; off to test a bad order.
+        self.sort = True
+        #: Called with each AQL query before it is answered, to change data mid-read.
+        self.on_query: Any = None
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -220,6 +224,12 @@ class MockAssets:
         rows = self.objects.get(type_id[1] if type_id else "", [])
         if object_id:
             rows = [row for row in rows if row["id"] == object_id[1]]
+        if after := re.search(r"objectId > (\d+)", query):
+            rows = [row for row in rows if int(row["id"]) > int(after[1])]
+        if self.sort:
+            rows = sorted(rows, key=lambda row: int(row["id"]))
+        if self.on_query is not None:
+            self.on_query(query)
         start = int(request.url.params["startAt"])
         size = int(request.url.params["maxResults"])
         if self.cap:
@@ -835,9 +845,9 @@ async def test_a_query_on_the_key_uses_the_key_attribute(assets):
     assert assets.queries()[-1] == 'objectTypeId = 15 AND "Key" = "HNET-13" order by Key asc'
 
 
-async def test_pages_follow_is_last_and_repeats_are_kept_once(assets):
+async def test_pages_are_keyed_by_the_last_object_id(assets):
     mapping = await _mapping()
-    assets.objects["15"] = [_device(i) for i in range(1, 6)] + [_device(3)]
+    assets.objects["15"] = [_device(i) for i in (5, 1, 4, 2, 3)]
     pages = [
         [d.external_id for d in page]
         async for page in _provider({"page_size": 2}).iter_object_pages(
@@ -845,7 +855,58 @@ async def test_pages_follow_is_last_and_repeats_are_kept_once(assets):
         )
     ]
     assert pages == [["1", "2"], ["3", "4"], ["5"]]
-    assert [int(r.url.params["startAt"]) for r in assets.aql_requests()] == [0, 2, 4]
+    assert [int(r.url.params["startAt"]) for r in assets.aql_requests()] == [0, 0, 0]
+    keys = [re.findall(r"objectId > \d+", q) for q in assets.queries()]
+    assert keys == [[], ["objectId > 2"], ["objectId > 4"]]
+    assert all(q.endswith(" order by Key asc") for q in assets.queries())
+
+
+async def test_an_object_deleted_during_a_read_does_not_hide_a_live_one(assets):
+    """With offsets, deleting object 1 after page one moved object 3 out of reach."""
+    mapping = await _mapping()
+    rows = [_device(i) for i in range(1, 6)]
+    assets.objects["15"] = rows
+
+    def delete_first(query: str) -> None:
+        if "objectId >" in query and rows and rows[0]["id"] == "1":
+            rows.pop(0)
+
+    assets.on_query = delete_first
+    found = await _provider({"page_size": 2}).list_objects(
+        "jira.hnet.network_device", context=_ctx(object_mapping=mapping)
+    )
+    assert [d.external_id for d in found] == ["1", "2", "3", "4", "5"]
+
+
+async def test_a_repeated_boundary_object_is_kept_once(assets):
+    mapping = await _mapping()
+    assets.objects["15"] = [_device(1), _device(2)]
+    assets.routes[f"{ASSETS}/object/aql"] = lambda request: httpx.Response(
+        200,
+        json={
+            "values": [_device(2), _device(3)]
+            if "objectId >" in json.loads(request.content)["qlQuery"]
+            else [_device(1), _device(2)],
+            "isLast": "objectId >" in json.loads(request.content)["qlQuery"],
+        },
+    )
+    found = await _provider({"page_size": 2}).list_objects(
+        "jira.hnet.network_device", context=_ctx(object_mapping=mapping)
+    )
+    assert [d.external_id for d in found] == ["1", "2", "3"]
+
+
+async def test_objects_out_of_id_order_fail_the_read(assets):
+    """A key order that does not follow the id would leave gaps: refuse it."""
+    mapping = await _mapping()
+    assets.objects["15"] = [_device(i) for i in (1, 3, 2)]
+    assets.sort = False
+    assets.is_last = False
+    with pytest.raises(InventoryProviderError) as raised:
+        await _provider({"page_size": 3}).list_objects(
+            "jira.hnet.network_device", context=_ctx(object_mapping=mapping)
+        )
+    assert raised.value.envelope.code == ProviderErrorCode.PAGINATION_FAILED
 
 
 @pytest.mark.parametrize(("is_last", "send_total"), [(None, True), (None, False), (False, True)])
