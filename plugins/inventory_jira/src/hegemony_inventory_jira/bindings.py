@@ -19,12 +19,12 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
-from hegemony_inventory_sdk import ProjectionBinding
+from hegemony_inventory_sdk import ObjectTypeSpec, ProjectionBinding
 
 from .config import JiraDeviceBinding, JiraProviderConfig, JiraSiteBinding
 from .naming import family_id, slug
 
-__all__ = ["BindingPlan", "plan_bindings"]
+__all__ = ["BindingPlan", "check_attribute_names", "plan_bindings"]
 
 #: ``field_map`` keys whose value is the name of a text attribute, and the binding key.
 _SECRET_REF_KEYS: Mapping[str, str] = {
@@ -152,3 +152,67 @@ def plan_bindings(config: JiraProviderConfig, *, object_types: Iterable[str]) ->
             bound.add(family)
             bindings.append(_site_binding(site, family))
     return BindingPlan(tuple(bindings), tuple(warnings))
+
+
+def _configured_names(config: JiraProviderConfig, binding: ProjectionBinding) -> list[str]:
+    """The attribute names the config gives for one binding, as written."""
+    if binding.target == "device":
+        device = config.device
+        names = [
+            device.management_address,
+            *device.management_address_fallbacks,
+            device.hostname,
+            device.site,
+            device.status,
+            device.platform,
+            device.serial,
+            device.role,
+            *config.field_map.values(),
+        ]
+    else:
+        site = next(
+            (
+                s
+                for s in config.sites
+                if binding.object_type in _matches(s.object_type, [binding.object_type])
+            ),
+            None,
+        )
+        names = [site.parent, site.address] if site else []
+    return [name.strip() for name in names if name and name.strip()]
+
+
+def check_attribute_names(
+    config: JiraProviderConfig,
+    bindings: Iterable[ProjectionBinding],
+    specs: Mapping[str, ObjectTypeSpec],
+) -> tuple[str, ...]:
+    """Warnings for configured attribute names that do not read the attribute meant.
+
+    A binding is rebuilt from the config on every sync, without the attribute list, so
+    it reads ``slug(name)``. When two names on one type make one key, the newer one's
+    key carries its id, and its name would read the other attribute: discovery says so,
+    and which key to write instead. A key may be written in place of a name.
+    """
+    warnings: list[str] = []
+    for binding in bindings:
+        spec = specs.get(binding.object_type)
+        if spec is None:
+            continue
+        properties = spec.field_schema.get("properties") or {}
+        titles = {
+            str(prop.get("title", "")).strip().casefold(): key
+            for key, prop in properties.items()
+            if isinstance(prop, Mapping)
+        }
+        for name in dict.fromkeys(_configured_names(config, binding)):
+            key = slug(name)
+            exact = titles.get(name.casefold())
+            if exact is not None and exact != key:
+                warnings.append(
+                    f"{binding.object_type}: attribute {name!r} is stored as {exact!r}, but "
+                    f"the name reads {key!r}; write {exact!r} in the config instead"
+                )
+            elif key not in properties:
+                warnings.append(f"{binding.object_type} has no attribute {name!r}")
+    return tuple(warnings)

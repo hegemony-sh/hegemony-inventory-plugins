@@ -63,7 +63,7 @@ from hegemony_inventory_sdk import (
 )
 
 from ._http import HttpResponse, HttpSettings, HttpSource
-from .bindings import plan_bindings
+from .bindings import check_attribute_names, plan_bindings
 from .config import FAMILY_ID, JiraProviderConfig, aql_quote
 from .naming import RESERVED_KEYS, assign_keys, family_id, slug
 
@@ -888,7 +888,13 @@ class JiraInventoryProvider(InventoryProvider):
             object_types=tuple(specs),
             mappings=mappings,
             bindings=plan.bindings,
-            warnings=(*warnings, *plan.warnings),
+            warnings=(
+                *warnings,
+                *plan.warnings,
+                *check_attribute_names(
+                    self.config, plan.bindings, {spec.id: spec for spec in specs}
+                ),
+            ),
         )
 
 

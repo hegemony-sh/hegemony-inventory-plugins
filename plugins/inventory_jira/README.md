@@ -135,6 +135,12 @@ no devices. A device with no management address is not projected. When more than
 configured schema has an object type of that name, write `SCHEMAKEY/Network Device`;
 discovery warns and binds none until it is unambiguous.
 
+An attribute may also be written as its key (`management_ipv4_31`). Bindings are
+rebuilt from the config on every sync and read the key the name makes, so Discover
+checks every attribute named here, in `sites` and in `field_map` against the object
+type. It warns about a name the type lacks, and about a name whose attribute got its
+id appended (see above), with the key to write instead.
+
 The default `status_map` uses Assets' global statuses:
 
 | Status name | Maintenance state |

@@ -459,6 +459,57 @@ async def test_unknown_schemas_and_types_are_warned_about(assets):
     assert "GONE" in result.warnings[0]
 
 
+@pytest.fixture
+def colliding_names(monkeypatch):
+    """Two device attributes whose names make one key; the newer one gets its id."""
+    renamed = [
+        *[a for a in ATTRIBUTES["15"] if a["id"] != "14"],
+        _attr(14, "Management-IPv4"),
+        _attr(31, "Management IPv4", defaultType={"id": 11}),
+    ]
+    monkeypatch.setitem(ATTRIBUTES, "15", renamed)
+
+
+async def test_a_name_whose_key_has_its_id_added_is_warned_about(assets, colliding_names):
+    result = await _discover()
+    mapping = result.mappings["jira.hnet.network_device"]
+    assert mapping.field_map["management_ipv4"] == "attrs.management_ipv4"
+    assert mapping.field_map["management_ipv4_31"] == "attrs.management_ipv4_31"
+    # The binding reads management_ipv4, which is the older "Management-IPv4".
+    assert result.bindings[0].hostname == "management_ipv4"
+    assert result.warnings == (
+        "jira.hnet.network_device: attribute 'Management IPv4' is stored as "
+        "'management_ipv4_31', but the name reads 'management_ipv4'; write "
+        "'management_ipv4_31' in the config instead",
+    )
+
+
+async def test_a_binding_may_name_the_key_itself(assets, colliding_names):
+    provider = _provider(
+        {"schemas": ["HNET"], "device": {"management_address": "management_ipv4_31"}}
+    )
+    result = await _discover(provider)
+    assert result.bindings[0].hostname == "management_ipv4_31"
+    assert result.warnings == ()
+
+
+async def test_a_binding_naming_a_missing_attribute_is_warned_about(assets):
+    provider = _provider(
+        {
+            "schemas": ["HNET"],
+            "device": {"serial": "Serial No"},
+            "sites": [{"object_type": "Location", "address": "Street"}],
+            "field_map": {"access_config.ssh.username_ref": "SSH User"},
+        }
+    )
+    result = await _discover(provider)
+    assert result.warnings == (
+        "jira.hnet.network_device has no attribute 'Serial No'",
+        "jira.hnet.network_device has no attribute 'SSH User'",
+        "jira.hnet.location has no attribute 'Street'",
+    )
+
+
 def test_bindings_follow_the_current_config():
     config = JiraProviderConfig.model_validate(
         {
