@@ -653,8 +653,14 @@ class HttpSource:
         inflater = _Inflater(encoding) if encoding not in {"", "identity"} else None
         chunks: builtins.list[bytes] = []
         total = 0
+        wire = 0
         try:
             async for raw in response.aiter_raw():
+                # The cap binds what is read off the wire as well as what it inflates to:
+                # without a Content-Length, a compressed body is bounded only here.
+                wire += len(raw)
+                if wire > cap:
+                    raise self._too_large(operation, cap)
                 pieces = [raw] if inflater is None else inflater.feed(raw, cap - total + 1)
                 for piece in pieces:
                     total += len(piece)

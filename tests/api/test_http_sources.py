@@ -16,6 +16,7 @@ from __future__ import annotations
 import gzip
 import importlib
 import json
+import os
 import tracemalloc
 import zlib
 from pathlib import Path
@@ -363,6 +364,27 @@ async def test_a_compressed_answer_is_capped_while_it_inflates(http):
     assert error.envelope.code == ProviderErrorCode.SCHEMA_VALIDATION_FAILED
     assert error.envelope.safe_details == {"max_response_bytes": 1 << 20}
     assert peak < 8_000_000, peak
+
+
+async def test_the_cap_binds_the_compressed_bytes_too(http):
+    """Without a Content-Length, a body larger on the wire than inflated is still capped."""
+    payload = json.dumps({"detail": os.urandom(4000).hex()}).encode()
+    body = gzip.compress(payload, compresslevel=0)
+    cap = len(payload) + 5
+    assert len(payload) < cap < len(body)
+
+    def handler(request):
+        return httpx.Response(
+            200, content=_raw(body, chunk=512), headers={"Content-Encoding": "gzip"}
+        )
+
+    source, _ = _source(http, max_bytes=cap)
+    error = await _code(source, handler)
+    assert error.envelope.code == ProviderErrorCode.SCHEMA_VALIDATION_FAILED
+    assert error.envelope.safe_details == {"max_response_bytes": cap}
+    # Below both limits, it is read.
+    roomy, _ = _source(http, max_bytes=len(body))
+    assert await _get(roomy, handler) == json.loads(payload)
 
 
 async def test_empty_compressed_blocks_are_not_kept(http):
