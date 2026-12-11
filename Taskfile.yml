@@ -52,6 +52,13 @@ tasks:
     cmds:
       - uv run pytest
 
+  test:integration:netbox:
+    desc: "Run the NetBox integration tests against a NetBox source checkout. Usage: task test:integration:netbox NETBOX=~/src/netbox NETBOX_PYTHON=~/src/netbox-venv/bin/python"
+    requires:
+      vars: [NETBOX, NETBOX_PYTHON]
+    cmds:
+      - uv run python scripts/run_netbox_integration.py --netbox {{.NETBOX}} --netbox-python {{.NETBOX_PYTHON}} -- {{.CLI_ARGS}}
+
   test:verbose:
     desc: Run Python tests with verbose output
     cmds:

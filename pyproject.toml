@@ -74,6 +74,9 @@ indent-style = "space"
 asyncio_mode = "auto"
 testpaths = ["tests"]
 pythonpath = ["."]
+markers = [
+    "integration: needs a live NetBox; scripts/run_netbox_integration.py starts one",
+]
 
 [tool.ty.environment]
 python-version = "3.11"

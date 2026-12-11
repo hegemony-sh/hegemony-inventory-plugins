@@ -1,0 +1,168 @@
+# SPDX-FileCopyrightText: 2026 Rexonix s.r.o.
+# SPDX-FileContributor: Jakub Trávník <jakub.travnik@gmail.com>
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+name: Integration
+
+# The NetBox provider against a real NetBox of every minor version we support.
+# NetBox runs from a source checkout with PostgreSQL and Redis as service
+# containers, as in the netbox-hegemony repository's CI; it needs no secret, so a
+# fork's pull request runs it like any other. scripts/run_netbox_integration.py
+# does the work, the same script `task test:integration:netbox` runs locally.
+# Each job runs the shared provider contract (tests/integration/
+# test_netbox_contract.py) and the large-data tests (test_netbox_large.py).
+#
+# The pinned versions run on every push to `main`, on pull requests that touch
+# the NetBox provider, the SDK or these tests, nightly and by hand. The nightly
+# run also tries the newest NetBox release, so a release that breaks the
+# provider shows up before a user meets it; when it passes, add its minor
+# version to the pinned list.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    paths:
+      - "packages/inventory_sdk/**"
+      - "plugins/inventory_netbox/**"
+      - "tests/contract/**"
+      - "tests/integration/**"
+      - "tests/inventory_fakes.py"
+      - "scripts/run_netbox_integration.py"
+      - ".github/workflows/integration.yml"
+      - "pyproject.toml"
+      - "uv.lock"
+  schedule:
+    - cron: "41 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: integration-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.14"
+  # NetBox's own interpreter: every supported release runs on 3.12.
+  NETBOX_PYTHON_VERSION: "3.12"
+
+jobs:
+  versions:
+    name: Choose NetBox versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.pick.outputs.matrix }}
+    steps:
+      - name: Pinned versions, plus the newest release on the nightly run
+        id: pick
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        # The newest patch of each supported minor. Drop a minor when NetBox stops
+        # fixing it and the provider no longer claims it.
+        run: |
+          pinned='["v4.3.7","v4.4.10","v4.5.10","v4.6.10","v4.7.7"]'
+          if [ "$EVENT_NAME" = "schedule" ] || [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            latest=$(git ls-remote --tags --refs https://github.com/netbox-community/netbox.git 'v*' \
+              | awk -F/ '{print $3}' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+            matrix=$(python3 -c 'import json,sys; v=json.loads(sys.argv[1]); l=sys.argv[2]; print(json.dumps(v + ([l] if l and l not in v else [])))' "$pinned" "$latest")
+          else
+            matrix="$pinned"
+          fi
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "NetBox versions: $matrix"
+
+  netbox:
+    name: NetBox ${{ matrix.netbox }}
+    needs: versions
+    # GitHub-hosted on purpose, not vars.CI_RUNNER: a fork's pull request runs
+    # this job, and it must not run on the self-hosted host (see ci.yml).
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        netbox: ${{ fromJSON(needs.versions.outputs.matrix) }}
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: netbox
+          POSTGRES_PASSWORD: netbox
+          POSTGRES_DB: netbox
+        options: >-
+          --health-cmd "pg_isready -U netbox -d netbox"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+        ports:
+          - 5432/tcp
+      redis:
+        image: redis:7
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+        ports:
+          - 6379/tcp
+    env:
+      UV_PYTHON: "3.14"
+      DB_HOST: localhost
+      DB_PORT: ${{ job.services.postgres.ports['5432'] }}
+      REDIS_HOST: localhost
+      REDIS_PORT: ${{ job.services.redis.ports['6379'] }}
+      # Seeding is the slow part (NetBox writes a change record per object): a pull
+      # request seeds 500 devices, `main` and the nightly run the full 2,000.
+      NETBOX_LARGE_DEVICES: ${{ github.event_name == 'pull_request' && '500' || '2000' }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          persist-credentials: false
+
+      - name: Check out NetBox ${{ matrix.netbox }}
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          repository: netbox-community/netbox
+          ref: ${{ matrix.netbox }}
+          path: .netbox
+          persist-credentials: false
+
+      - name: Set up Python for NetBox
+        id: netbox-python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6
+        with:
+          python-version: ${{ env.NETBOX_PYTHON_VERSION }}
+
+      - name: Install NetBox's requirements
+        env:
+          NETBOX_PYTHON: ${{ steps.netbox-python.outputs.python-path }}
+        # psycopg[c] needs a compiler and libpq headers; the binary wheel is the same
+        # driver, prebuilt.
+        run: |
+          sed -E -i 's/^psycopg\[c([],])/psycopg[binary\1/' .netbox/requirements.txt
+          "$NETBOX_PYTHON" -m venv "$RUNNER_TEMP/netbox-venv"
+          "$RUNNER_TEMP/netbox-venv/bin/python" -m pip install --quiet -r .netbox/requirements.txt
+
+      - name: Set up Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@5a095e7a2014a4212f075830d4f7277575a9d098 # v7
+        with:
+          version: "0.9.28"
+
+      - name: Install dependencies
+        run: uv sync --frozen --all-packages
+
+      - name: Run integration tests
+        run: >-
+          uv run python scripts/run_netbox_integration.py
+          --netbox .netbox
+          --netbox-python "$RUNNER_TEMP/netbox-venv/bin/python"

@@ -1,0 +1,246 @@
+# SPDX-FileCopyrightText: 2026 Rexonix s.r.o.
+# SPDX-FileContributor: Jakub Trávník <jakub.travnik@gmail.com>
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""The NetBox provider over a NetBox with thousands of devices.
+
+The contract module proves the provider right on a handful of records. This one fills
+NetBox with ``NETBOX_LARGE_DEVICES`` devices (2,000 by default; CI uses 500 on a pull
+request and 2,000 on ``main`` and nightly), each with an
+interface and a primary address, and checks what only volume shows: every page is
+read and nothing is read twice, the platform's page limit stops a read instead of
+truncating it, a delta read after a few edits returns those edits and not the whole
+family, and streaming keeps memory to a page rather than the family.
+
+Each test prints its timing, so a slow NetBox release or a provider regression shows
+in the CI log before it trips a budget.
+"""
+
+from __future__ import annotations
+
+import os
+import time
+import tracemalloc
+from collections.abc import Iterator
+
+import pytest
+
+from hegemony_inventory_sdk import (
+    InventoryProviderError,
+    ProviderCallContext,
+    ProviderErrorCode,
+)
+from tests.contract.inventory_contract import platform_sync, read_family
+from tests.integration import netbox_seed
+from tests.integration.conftest import netbox_provider
+
+pytestmark = pytest.mark.integration
+
+PROVIDER_ID = "netbox:large"
+DEVICES = int(os.environ.get("NETBOX_LARGE_DEVICES", "2000"))
+CHUNK = 250
+# Generous: a sync of the default 2,000 devices takes a few seconds on a CI runner.
+# The budget is there to catch a read that went quadratic, not to benchmark.
+SYNC_BUDGET_SECONDS = float(os.environ.get("NETBOX_LARGE_BUDGET_SECONDS", "120"))
+
+
+def _address(index: int) -> str:
+    # 10.100.0.0/16 holds 65,534 hosts; index 0 maps to 10.100.0.1.
+    return f"10.100.{(index + 1) // 256}.{(index + 1) % 256}"
+
+
+@pytest.fixture(scope="module")
+def bulk() -> Iterator[dict[str, list[int]]]:
+    """``DEVICES`` devices at one site, created in bulk through the REST API."""
+    started = time.monotonic()
+    made: dict[str, list[int]] = {"devices": [], "ips": []}
+    with netbox_seed.client() as api:
+        site = netbox_seed.create(
+            api, "dcim/sites/", {"name": "Bulk DC", "slug": "bulk01", "status": "active"}
+        )
+        manufacturer = netbox_seed.create(
+            api, "dcim/manufacturers/", {"name": "Bulk", "slug": "bulk"}
+        )
+        device_type = netbox_seed.create(
+            api,
+            "dcim/device-types/",
+            {"manufacturer": manufacturer["id"], "model": "Leaf 48", "slug": "leaf-48"},
+        )
+        role = netbox_seed.create(
+            api, "dcim/device-roles/", {"name": "Leaf", "slug": "leaf", "color": "00ff00"}
+        )
+        for start in range(0, DEVICES, CHUNK):
+            indexes = range(start, min(start + CHUNK, DEVICES))
+            devices = netbox_seed.create(
+                api,
+                "dcim/devices/",
+                [
+                    {
+                        "name": f"leaf-{i:05d}",
+                        "device_type": device_type["id"],
+                        "role": role["id"],
+                        "site": site["id"],
+                        "status": "active",
+                    }
+                    for i in indexes
+                ],
+            )
+            interfaces = netbox_seed.create(
+                api,
+                "dcim/interfaces/",
+                [{"device": d["id"], "name": "mgmt0", "type": "1000base-t"} for d in devices],
+            )
+            ips = netbox_seed.create(
+                api,
+                "ipam/ip-addresses/",
+                [
+                    {
+                        "address": f"{_address(i)}/32",
+                        "status": "active",
+                        "assigned_object_type": "dcim.interface",
+                        "assigned_object_id": interface["id"],
+                    }
+                    for i, interface in zip(indexes, interfaces, strict=True)
+                ],
+            )
+            response = api.patch(
+                "dcim/devices/",
+                json=[
+                    {"id": d["id"], "primary_ip4": ip["id"]}
+                    for d, ip in zip(devices, ips, strict=True)
+                ],
+            )
+            response.raise_for_status()
+            made["devices"].extend(d["id"] for d in devices)
+            made["ips"].extend(ip["id"] for ip in ips)
+    print(f"\nseeded {DEVICES} devices in {time.monotonic() - started:.1f}s")
+    yield made
+    with netbox_seed.client() as api:
+        netbox_seed.delete_all(api, "ipam/ip-addresses/", made["ips"])
+        netbox_seed.delete_all(api, "dcim/devices/", made["devices"])
+        netbox_seed.delete_all(api, "dcim/device-types/", [device_type["id"]])
+        netbox_seed.delete_all(api, "dcim/manufacturers/", [manufacturer["id"]])
+        netbox_seed.delete_all(api, "dcim/device-roles/", [role["id"]])
+        netbox_seed.delete_all(api, "dcim/sites/", [site["id"]])
+
+
+def _ctx(operation: str, **extra) -> ProviderCallContext:
+    return ProviderCallContext(provider_id=PROVIDER_ID, operation=operation, **extra)
+
+
+@pytest.mark.parametrize("page_size", [100, 1000])
+async def test_every_device_is_read_once(bulk, page_size):
+    provider = netbox_provider(PROVIDER_ID, page_size=page_size)
+    started = time.monotonic()
+    devices = await read_family(provider, "device")
+    elapsed = time.monotonic() - started
+    print(f"\nread {len(devices)} devices at page_size={page_size} in {elapsed:.1f}s")
+
+    ids = {int(d.external_id or 0) for d in devices}
+    assert set(bulk["devices"]) <= ids
+    assert len(ids) == len(devices)
+    assert elapsed < SYNC_BUDGET_SECONDS
+
+
+async def test_a_full_sync_projects_every_device(bulk):
+    started = time.monotonic()
+    synced = await platform_sync(lambda: netbox_provider(PROVIDER_ID, page_size=1000))
+    elapsed = time.monotonic() - started
+    print(f"\nfull sync: {len(synced.devices)} devices in {elapsed:.1f}s")
+
+    projected = {d.external_id: d for d in synced.devices}
+    for pk in bulk["devices"]:
+        assert str(pk) in projected
+    assert projected[str(bulk["devices"][0])].mgmt_host == _address(0)
+    assert projected[str(bulk["devices"][-1])].mgmt_host == _address(DEVICES - 1)
+    bulk_ids = {str(pk) for pk in bulk["devices"]}
+    bulk_sites = {
+        d.site.external_id if d.site else None for d in synced.devices if d.external_id in bulk_ids
+    }
+    assert bulk_sites == {"bulk01"}
+    assert elapsed < SYNC_BUDGET_SECONDS
+
+
+async def test_the_page_limit_stops_the_read_instead_of_truncating_it(bulk):
+    """Fewer pages allowed than the family needs: an error, never a partial family."""
+    provider = netbox_provider(PROVIDER_ID, page_size=100, max_provider_pages=2)
+    with pytest.raises(InventoryProviderError) as raised:
+        await read_family(provider, "device")
+    assert raised.value.envelope.code == ProviderErrorCode.PAGINATION_FAILED
+
+
+async def test_a_delta_read_returns_the_edits_not_the_family(bulk):
+    # No grace window: the bulk devices are seconds old, and the default window
+    # (300 s) re-reads that tail on purpose, which would return the whole family.
+    provider = netbox_provider(PROVIDER_ID, page_size=1000, delta_grace_seconds=0)
+    before = await read_family(provider, "device")
+    marker = max(str(d.source_version["marker"]) for d in before)
+
+    edited = bulk["devices"][:5]
+    time.sleep(0.01)
+    with netbox_seed.client() as api:
+        response = api.patch(
+            "dcim/devices/", json=[{"id": pk, "description": "edited"} for pk in edited]
+        )
+        response.raise_for_status()
+
+    started = time.monotonic()
+    delta = await read_family(
+        netbox_provider(PROVIDER_ID, page_size=1000, delta_grace_seconds=0),
+        "device",
+        since=marker,
+    )
+    elapsed = time.monotonic() - started
+    print(f"\ndelta read: {len(delta)} of {len(before)} devices in {elapsed:.2f}s")
+
+    got = {int(d.external_id or 0) for d in delta}
+    assert set(edited) <= got
+    assert len(delta) < len(before) // 10, "a delta read returned most of the family"
+
+
+async def _streaming_peak(page_size: int, max_pages: int | None = None) -> tuple[int, int, int]:
+    """Peak traced memory while streaming ``max_pages`` pages (all when ``None``)."""
+    tracemalloc.start()
+    try:
+        pages = largest_page = 0
+        async for page in netbox_provider(PROVIDER_ID, page_size=page_size).iter_object_pages(
+            "device", context=_ctx("auto_sync_objects:device")
+        ):
+            pages += 1
+            largest_page = max(largest_page, len(page))
+            del page
+            if max_pages is not None and pages >= max_pages:
+                break
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    return peak, pages, largest_page
+
+
+async def test_streaming_holds_a_page_not_the_family(bulk):
+    """Streaming memory stops growing after the first pages; buffering grows with the family.
+
+    The peak after two pages already holds the fixed costs (client setup, one page being
+    parsed while the last is handed over), so streaming the rest must add little to it.
+    """
+    page_size = 50
+    two_pages_peak, _, _ = await _streaming_peak(page_size, max_pages=2)
+    streaming_peak, pages, largest_page = await _streaming_peak(page_size)
+
+    tracemalloc.start()
+    try:
+        everything = await read_family(netbox_provider(PROVIDER_ID, page_size=page_size), "device")
+        _, buffered_peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    print(
+        f"\ntwo pages peak {two_pages_peak / 1e6:.1f} MB, streaming peak "
+        f"{streaming_peak / 1e6:.1f} MB over {pages} pages, buffered peak "
+        f"{buffered_peak / 1e6:.1f} MB for {len(everything)} devices"
+    )
+
+    assert largest_page <= page_size
+    assert pages >= 8, "seed too small to tell streaming from buffering"
+    assert streaming_peak < two_pages_peak * 1.5
+    assert buffered_peak > streaming_peak * 1.5

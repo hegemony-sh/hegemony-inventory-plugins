@@ -110,6 +110,36 @@ The Git provider's contract and
 real Git repository, cloned per read by `tests/git_repo.py` the way the
 platform clones a remote, so they need `git` on the `PATH`.
 
+### NetBox integration tests
+
+[`tests/integration/`](tests/integration) runs the NetBox provider against a
+real NetBox: the shared contract over a small seeded inventory, and
+large-data tests over 2,000 devices (`NETBOX_LARGE_DEVICES` changes the
+number) that check paging, the page limit, delta reads and memory. A plain
+`uv run pytest` skips them. The
+[Integration workflow](.github/workflows/integration.yml) runs them against
+the newest patch of every supported NetBox minor version (4.3 to 4.7), and
+nightly also against the newest NetBox release.
+
+[`scripts/run_netbox_integration.py`](scripts/run_netbox_integration.py) does
+the work in CI and locally. It runs NetBox from a source checkout, with
+PostgreSQL and Redis from the environment, as the `netbox-hegemony`
+repository's CI does. To run it on a laptop with a local PostgreSQL and Redis:
+
+```bash
+git clone --depth 1 --branch v4.7.7 https://github.com/netbox-community/netbox ~/src/netbox
+sed -E -i 's/^psycopg\[c([],])/psycopg[binary\1/' ~/src/netbox/requirements.txt
+python3.12 -m venv ~/src/netbox-venv
+~/src/netbox-venv/bin/pip install -r ~/src/netbox/requirements.txt
+task test:integration:netbox NETBOX=~/src/netbox NETBOX_PYTHON=~/src/netbox-venv/bin/python
+```
+
+The script **empties the database** it is given (by default a local `netbox`
+database owned by `netbox`, password `netbox`; see the script for the
+variables that change it), so give it one made for the tests. Migrations only go
+forward: to test an older NetBox after a newer one, drop and recreate the database
+first.
+
 ## Commit messages and pull requests
 
 Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/),
