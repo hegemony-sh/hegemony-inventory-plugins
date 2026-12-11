@@ -305,6 +305,21 @@ def test_a_taken_long_collision_key_still_finds_a_free_one():
     assert all(slug(key) == key for key in keys.values())
 
 
+def test_many_taken_retries_still_give_a_key_that_fits():
+    """Past the repeats that fit, retries number themselves and stay within 60."""
+    from hegemony_inventory_jira.naming import _retry
+
+    stem = "x" * 70
+    items = [{"id": "1", "name": stem}]
+    # Older items take every candidate id 999 would try first: repeats and numbered.
+    items += [{"id": str(1 + n), "name": _retry(stem, "999", n)} for n in range(1, 40)]
+    items.append({"id": "999", "name": stem})
+    keys = assign_keys(items)
+    assert len(set(keys.values())) == len(items)
+    assert all(len(key) <= 60 and slug(key) == key for key in keys.values())
+    assert keys["999"] == _retry(stem, "999", 40) == "x" * 53 + "_999_40"
+
+
 def test_keys_stay_unique_and_the_oldest_keeps_the_plain_one():
     keys = assign_keys(
         [

@@ -47,6 +47,20 @@ def _numeric(value: Any) -> tuple[int, str]:
     return (int(text), text) if text.isascii() and text.isdigit() else (1 << 62, text)
 
 
+def _retry(stem: str, ident: str, tries: int) -> str:
+    """The ``tries``-th candidate for a taken key, always new and always fitting.
+
+    The id once, then repeated, which keeps the keys short collisions always had; once
+    a repeat would leave too little room, the id and the try number instead. The stem
+    is cut so the suffix survives slug()'s length limit: a binding naming this key
+    reads it back through slug().
+    """
+    suffix = f"_{ident}" * tries
+    if len(suffix) > _MAX_SLUG // 2:
+        suffix = f"_{ident}_{tries}"
+    return f"{stem[: _MAX_SLUG - len(suffix)].rstrip('_')}{suffix}"
+
+
 def assign_keys(
     items: Iterable[Mapping[str, Any]], *, reserved: Iterable[str] = (), prefix: str = "a"
 ) -> dict[str, str]:
@@ -62,12 +76,7 @@ def assign_keys(
         key = base if base and base[0].isalnum() else f"{prefix}_{slug(ident)}"
         stem, tries = key, 0
         while key in taken:
-            # The id once, then again, so every retry is a new candidate; the stem is
-            # cut so the suffix survives slug()'s length limit, since a binding that
-            # names this key reads it back through slug().
-            tries += 1
-            suffix = f"_{slug(ident)}" * tries
-            key = f"{stem[: max(_MAX_SLUG - len(suffix), 1)].rstrip('_')}{suffix}"
+            key = _retry(stem, slug(ident), tries := tries + 1)
         taken.add(key)
         keys[ident] = key
     return keys
