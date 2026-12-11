@@ -913,6 +913,17 @@ class JiraInventoryProvider(InventoryProvider):
                     spec, mapping = await catalogue.describe(schema, entry)
                     specs.append(spec)
                     mappings[spec.id] = mapping
+        unmatched = sorted(set(self.config.inventory_filter.queries) - set(mappings))
+        if unmatched:
+            # A filter narrows what is synced: one whose family is gone (renamed, or its
+            # schema dropped) must stop the sync rather than let it run unscoped.
+            raise self._http.error(
+                ProviderErrorCode.MALFORMED_QUERY,
+                "inventory_filter names families discovery did not find: "
+                f"{', '.join(unmatched)}. Rename or remove them; nothing is synced until then.",
+                context.operation,
+                safe_details={"families": unmatched},
+            )
         plan = plan_bindings(self.config, object_types=mappings)
         return DiscoveryResult(
             source_version=None,
@@ -923,12 +934,6 @@ class JiraInventoryProvider(InventoryProvider):
                 *warnings,
                 *plan.warnings,
                 *check_names(self.config, plan, {spec.id: spec for spec in specs}),
-                *(
-                    f"inventory_filter names {family!r}, which discovery did not find; "
-                    "its query is not applied to any family"
-                    for family in sorted(self.config.inventory_filter.queries)
-                    if family not in mappings
-                ),
             ),
         )
 

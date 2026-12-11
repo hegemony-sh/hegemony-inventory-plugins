@@ -183,7 +183,9 @@ The provider reads `objectTypeId = <type> AND (<filter>)`, so a filter only narr
 family. A filter whose parentheses do not balance, or that has `ORDER BY`, is refused.
 Filters apply to single-object reads too, so an object outside the filter cannot be
 read by id either. Assets rejects an attribute it does not know, so a misspelled filter
-fails the sync instead of reading everything.
+fails the sync instead of reading everything. Likewise, a filter for a family Discover
+did not find (its type renamed, or its schema no longer configured) fails discovery,
+and with it the sync, until the filter is renamed or removed.
 
 A caller's own query names attribute keys (`{"status": "Active"}`, or a list for any of
 several values); a value may not contain `"` or `\`.

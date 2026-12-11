@@ -602,7 +602,8 @@ async def test_site_names_are_checked_from_the_entry_that_bound(assets, monkeypa
     assert "jira.hnet.location has no attribute 'Street'" in result.warnings
 
 
-async def test_a_filter_for_a_family_discovery_did_not_find_is_warned_about(assets):
+async def test_a_filter_for_a_family_discovery_did_not_find_stops_discovery(assets):
+    """A filter whose family is gone must not let a sync run without its scope."""
     provider = _provider(
         {
             "schemas": ["HNET"],
@@ -614,11 +615,22 @@ async def test_a_filter_for_a_family_discovery_did_not_find_is_warned_about(asse
             },
         }
     )
-    result = await _discover(provider)
-    assert result.warnings == (
-        "inventory_filter names 'jira.hnet.router', which discovery did not find; "
-        "its query is not applied to any family",
+    with pytest.raises(InventoryProviderError) as raised:
+        await _discover(provider)
+    envelope = raised.value.envelope
+    assert envelope.code == ProviderErrorCode.MALFORMED_QUERY
+    assert "jira.hnet.router" in envelope.message
+    assert envelope.safe_details == {"families": ["jira.hnet.router"]}
+
+
+async def test_filters_that_all_match_keep_discovery_clean(assets):
+    provider = _provider(
+        {
+            "schemas": ["HNET"],
+            "inventory_filter": {"queries": {"jira.hnet.network_device": '"Status" = "Active"'}},
+        }
     )
+    assert (await _discover(provider)).warnings == ()
 
 
 async def test_a_binding_naming_a_missing_attribute_is_warned_about(assets):
