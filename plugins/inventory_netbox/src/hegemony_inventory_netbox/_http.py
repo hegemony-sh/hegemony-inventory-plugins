@@ -461,6 +461,7 @@ class HttpSource:
         headers: Mapping[str, str] | None = None,
         send_token: bool = True,
         secrets: Sequence[str | None] = (),
+        json_body: Any = None,
     ) -> dict[str, Any]:
         """One JSON object from the source, or the provider error that says why not."""
         response = await self.request(
@@ -472,6 +473,7 @@ class HttpSource:
             headers=headers,
             send_token=send_token,
             secrets=secrets,
+            json_body=json_body,
         )
         if not isinstance(response.data, dict):
             raise self.error(
@@ -492,6 +494,7 @@ class HttpSource:
         headers: Mapping[str, str] | None = None,
         send_token: bool = True,
         secrets: Sequence[str | None] = (),
+        json_body: Any = None,
     ) -> HttpResponse:
         """One JSON body from the source, any shape, with the response's headers.
 
@@ -500,6 +503,8 @@ class HttpSource:
         token for a session once and is then asked under that session; a header the
         caller or ``extra_headers`` names is still sent. ``secrets`` are the
         credentials in ``headers``, masked like the token in any reason the source gives.
+        ``json_body``, when not ``None``, is sent as the request's JSON body, for a
+        source that takes a search as a POST; it must be safe to send again on a retry.
         """
         product = self.settings.product
         base_url = base_url or self.settings.base_url
@@ -508,6 +513,7 @@ class HttpSource:
         token = await self.token(operation) if send_token else None
         authorization_values = self.authorization_values(token)
         masked = (token, *secrets)
+        content = None if json_body is None else json.dumps(json_body).encode()
         async with AsyncExitStack() as stack:
             if client is None:
                 client = await stack.enter_async_context(self.client())
@@ -519,13 +525,17 @@ class HttpSource:
                     sent = httpx.Headers({"Authorization": authorization} if authorization else {})
                     # Only encodings _read_capped can inflate under the cap.
                     sent["Accept-Encoding"] = "gzip, deflate"
+                    if content is not None:
+                        sent["Content-Type"] = "application/json"
                     sent.update(dict(self.settings.extra_headers))
                     sent.update(headers or {})
                     try:
                         # Streamed: the status arrives before the body does, so an error
                         # response is read only as far as needed, and a success is read
                         # under the cap.
-                        async with client.stream(method, url, headers=sent) as resp:
+                        async with client.stream(
+                            method, url, headers=sent, content=content
+                        ) as resp:
                             status = resp.status_code
                             if status in {401, 403}:
                                 if auth_index < len(authorization_values) - 1:
