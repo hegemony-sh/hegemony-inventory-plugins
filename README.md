@@ -33,6 +33,7 @@ ships as opt-in wheels:
 | [`hegemony-inventory-sdk`](https://pypi.org/project/hegemony-inventory-sdk/) | [`packages/inventory_sdk`](packages/inventory_sdk) | The public, dependency-light SDK (pydantic only): the provider base class, value objects, error envelopes, the object-type declaration API and the registration protocol. Hegemony's images include it. |
 | [`hegemony-inventory-netbox`](https://pypi.org/project/hegemony-inventory-netbox/) | [`plugins/inventory_netbox`](plugins/inventory_netbox) | Reads devices, sites and other object families from a NetBox instance over its REST API. |
 | [`hegemony-inventory-git`](https://pypi.org/project/hegemony-inventory-git/) | [`plugins/inventory_git`](plugins/inventory_git) | Reads devices and sites from YAML files in a Git repository you already manage. |
+| [`hegemony-inventory-nautobot`](https://pypi.org/project/hegemony-inventory-nautobot/) | [`plugins/inventory_nautobot`](plugins/inventory_nautobot) | Reads devices, locations and other object families from a Nautobot instance over its REST API. |
 
 Each release is one semver tag, `vX.Y.Z`, started by a maintainer. It bumps and
 publishes only the packages with a releasable change since the last release, and
@@ -78,7 +79,8 @@ new minor version (see [Contributing](CONTRIBUTING.md#releasing)).
   in the platform documentation describes the sibling layout, the pinned
   revisions and the Docker install model that this README also describes.
 - Each package has its own README: [SDK](packages/inventory_sdk/README.md),
-  [NetBox](plugins/inventory_netbox/README.md) and
+  [NetBox](plugins/inventory_netbox/README.md),
+  [Nautobot](plugins/inventory_nautobot/README.md) and
   [Git](plugins/inventory_git/README.md).
 
 ## Install From A Release

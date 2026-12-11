@@ -33,6 +33,9 @@ A subclass provides these fixtures:
   a missing path), for the failure flows; return ``None`` to skip them
 - ``secret_values`` (optional): strings that must never appear in anything the
   provider returns, such as the token it authenticates with
+- ``device_object_type`` (optional): the family the broken provider's devices are read
+  from, for a provider whose device family is not named ``device`` (Nautobot's ids
+  carry a ``nautobot.`` prefix)
 - ``delta_exact`` (optional): ``True`` when ``make_provider`` reads deltas with no
   grace window, so a delta read must also leave out records older than ``since``
 
@@ -371,6 +374,10 @@ class InventoryProviderContract:
         return ()
 
     @pytest.fixture
+    def device_object_type(self) -> str:
+        return ResourceType.DEVICE.value
+
+    @pytest.fixture
     def delta_exact(self) -> bool:
         # A grace window re-reads records just before ``since`` on purpose, so by default
         # only the boundary and the upper bound are checked.
@@ -398,17 +405,19 @@ class InventoryProviderContract:
         assert result.message
         self._assert_no_secret(result, secret_values)
 
-    async def test_read_failure_is_a_provider_error(self, broken_provider, secret_values):
+    async def test_read_failure_is_a_provider_error(
+        self, broken_provider, secret_values, device_object_type
+    ):
         if broken_provider is None:
             pytest.skip("this provider declares no broken configuration")
         # list_objects reaches the source for every provider: the SDK adapts it onto
         # query_devices for one that answers for devices itself, and a projecting one
         # (NetBox) serves the family directly, where query_devices would refuse
         # without a request and the wrong credential would never be tried.
-        operation = "auto_sync_objects:device"
+        operation = f"auto_sync_objects:{device_object_type}"
         with pytest.raises(InventoryProviderError) as raised:
             await broken_provider.list_objects(
-                ResourceType.DEVICE.value, limit=1, context=context(broken_provider, operation)
+                device_object_type, limit=1, context=context(broken_provider, operation)
             )
         envelope = raised.value.envelope
         # not_supported() is MALFORMED_QUERY: a refusal made without asking the source.

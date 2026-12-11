@@ -1,0 +1,195 @@
+<!--
+SPDX-FileCopyrightText: 2026 Rexonix s.r.o.
+SPDX-FileContributor: Jakub Trávník <jakub.travnik@gmail.com>
+
+SPDX-License-Identifier: AGPL-3.0-or-later
+-->
+
+# hegemony-inventory-nautobot
+
+Nautobot inventory provider for **Hegemony**. Reads **devices**, **locations** and other
+Nautobot object families over Nautobot's REST API and feeds them into the core inventory.
+
+It is an out-of-tree plugin: it depends only on
+[`hegemony-inventory-sdk`](https://github.com/hegemony-sh/hegemony-inventory-plugins/tree/main/packages/inventory_sdk)
+and is discovered at runtime via the `hegemony.inventory_plugins` entry-point group
+(`nautobot = "hegemony_inventory_nautobot:register"`).
+
+Tested against Nautobot 2.4 and 3.x; see [Tested releases](#tested-releases).
+
+## Install
+
+Provider wheels are **opt-in**: they are not bundled in the default images. See the root
+[Install From A Release](https://github.com/hegemony-sh/hegemony-inventory-plugins/blob/main/README.md#install-from-a-release)
+guide.
+
+## Configure
+
+Create a `nautobot` inventory provider (Settings → Inventory Providers, or
+`POST /inventory/providers`). The form is schema-driven, and `token_ref` gets a secret
+picker.
+
+| Field | Required | Default | Notes |
+|---|---|---|---|
+| `url` | yes | — | Nautobot base URL, e.g. `https://nautobot.example.com` |
+| `token_ref` | yes | — | Secret **reference** to the API token, e.g. `{{ secret('vault://nautobot/token') }}` — never the raw token. Sent as `Authorization: Token <token>` |
+| `verify_tls` | no | `true` | Verify the TLS certificate |
+| `tag_key_prefix` | no | `tag:` | Prefix for Nautobot tag names surfaced as filterable device tags. Set to `""` for bare keys |
+| `status_map` | no | built-in | Maps a device status name (compared in lower case) to a maintenance state: `active`, `maintenance` or `disabled` |
+| `field_map` | no | built-in | Maps credential references (`access_config.*`) to custom-field paths |
+| `default_access_config` | no | `{}` | Access-config defaults applied to every device |
+| `inventory_filter` | no | `{}` | Filters per object type; see [Scoping what is read](#scoping-what-is-read) |
+| `public_url` | no | connection URL | Browser-accessible Nautobot base URL used for source links |
+| `page_size` | no | `100` | Records requested per API page (1–1000) |
+| `delta_grace_seconds` | no | `300` | How far behind the recorded marker a delta read starts |
+| `timeout_seconds` | no | `10` | Per-request timeout |
+| `max_response_bytes` | no | `67108864` | Largest response body this provider will read |
+
+Minimal config:
+
+```json
+{
+  "url": "https://nautobot.example.com",
+  "token_ref": "{{ secret('vault://nautobot/token') }}"
+}
+```
+
+The token needs read access to the families the provider reads, and to `/api/status/`.
+
+### Run Discover once, before the first sync
+
+Devices and locations are object families, and the platform writes its devices and
+sites tables from the rows a sync stores. Discovery is what tells the platform which
+families those are, so a provider that has never discovered refuses the separate device
+and site reads with an error saying to run **Discover**. Hegemony runs discovery
+automatically when the object-type editor loads and before every sync.
+
+## What is read
+
+| Family | Nautobot endpoint | Becomes |
+|---|---|---|
+| `nautobot.device` | `/api/dcim/devices/` | platform **devices** |
+| `nautobot.location` | `/api/dcim/locations/` | platform **sites**, nested by their parent |
+| `nautobot.location_type`, `nautobot.interface`, `nautobot.platform`, `nautobot.device_type`, `nautobot.manufacturer`, `nautobot.rack`, `nautobot.virtual_chassis` | `/api/dcim/…` | objects |
+| `nautobot.ip_address`, `nautobot.prefix`, `nautobot.vlan`, `nautobot.vlan_group`, `nautobot.vrf`, `nautobot.namespace` | `/api/ipam/…` | objects |
+| `nautobot.tenant`, `nautobot.tenant_group` | `/api/tenancy/…` | objects |
+| `nautobot.virtual_machine`, `nautobot.cluster`, `nautobot.vm_interface` | `/api/virtualization/…` | objects |
+| `nautobot.circuit`, `nautobot.circuit_provider`, `nautobot.circuit_type` | `/api/circuits/…` | objects |
+
+Which of them a provider reads is chosen in Hegemony, in the provider's *Object types to
+sync* selection.
+
+**Ids are prefixed `nautobot.`** because the platform keeps one registry of object types
+for every installed plugin and refuses an id registered twice: a Nautobot `device` and a
+NetBox `device` could not both be installed otherwise.
+
+**Each family's edges cite UUIDs.** Every Nautobot object is keyed by a UUID, which is
+also its external id here, so an edge and the row it reaches always agree on the key.
+
+### Devices
+
+| Platform column | From |
+|---|---|
+| name | `name` |
+| management address | `primary_ip4`, else `primary_ip6`, without the prefix length |
+| platform | the platform's `network_driver` (for example `cisco_ios`) |
+| serial | `serial` |
+| site | the device's `location` |
+| maintenance state | the status name through `status_map` |
+| tags | the device role as `role`, and every Nautobot tag as `<tag_key_prefix><name> = "true"` |
+
+The credential references come from custom fields, as for NetBox:
+`hegemony_ssh_username_ref`, `hegemony_ssh_password_ref`, `hegemony_ssh_private_key_ref`,
+`hegemony_enable_password_ref`, and the boolean `hegemony_ssh_allow_legacy_ssh`. Point
+`field_map` elsewhere to use other custom fields.
+
+| Nautobot status | Maintenance state |
+|---|---|
+| `Offline`, `Decommissioning` | `disabled` |
+| `Planned`, `Staged`, `Failed`, `Inventory` | `maintenance` |
+| `Active`, anything unmapped | *(left alone)* |
+
+### Locations become the site tree
+
+Nautobot has no sites or regions. It has one tree of **locations**, whose levels are
+location types an operator defines (region, site, building, room). The whole tree becomes
+the platform's site tree: every location is a site, nested under its parent, and a device
+hangs from the location it is in. The location type is kept as the site tag
+`location_type`.
+
+## Scoping what is read
+
+Without filters a provider reads every record of the families it syncs. Add rules per
+object type in `inventory_filter`:
+
+```json
+{
+  "inventory_filter": {
+    "queries": {
+      "nautobot.device": [
+        {"field": "status", "value": "Active"},
+        {"field": "tags", "value": "managed"}
+      ],
+      "nautobot.location": [{"field": "location_type", "value": ["Region", "Site"]}]
+    }
+  }
+}
+```
+
+Each rule is a Nautobot filter (`field`), a `lookup` (`exact` by default, or `not`,
+`contains`, `not_contains`, `starts_with`, `ends_with`, `gt`, `gte`, `lt`, `lte`) and a
+value or list of values. Rules apply to every read of the family, single-object reads
+included, so an object outside the filter cannot be read by id either. Rules on one family
+are ANDed; a caller's own query is ANDed with them, and a combination Nautobot cannot
+express fails rather than widening the read. Nautobot rejects a filter it does not know,
+so a misspelled field fails the sync instead of reading everything.
+
+## Reading only what changed
+
+The provider declares the `delta` capability. Nautobot stamps `last_updated` on every
+object and filters on it, so a delta read asks for `last_updated__gte=<marker − grace>`.
+`__gte` rather than `__gt`, because two objects saved in the same instant share a stamp.
+As with NetBox, a delta read cannot see an edit to a nested object (a primary IP, a
+location, a platform) that does not bump the record carrying it; the platform's periodic
+full reconciliation bounds that.
+
+Interfaces (`nautobot.interface`, `nautobot.vm_interface`) are the exception: Nautobot's
+interface endpoints refuse a `last_updated` filter, so those two families carry no
+marker and every sync reads them in full.
+
+**Paging.** Every listing asks for `sort=created&sort=id`. Nautobot pages by offset, and
+its ids are random UUIDs, so ordering by id would let a record inserted during a listing
+land on a page already read and shift a record onto the next page twice. `created` only
+grows, so an insert lands on the last page; `id` orders the records one migration
+created in the same instant.
+
+## Reading depth
+
+Nautobot serves a related object as its id alone unless asked for more, so every read
+asks for `depth=1`: a device's status, role, platform and location arrive with their
+names. A device type's manufacturer is two levels down and is not read; the device keeps
+`device_type_display` (for example `Cisco C9300`), and the device type family has the
+manufacturer.
+
+## Linking back to Nautobot
+
+Every object carries `descriptive.provider_url`, the Nautobot UI page for it, built from
+the record's API `url` and pinned to the configured origin. Set `public_url` when the
+browser reaches Nautobot at a different address than the API connection.
+
+## Not yet
+
+- No schema-driven discovery: the catalogue is fixed, so custom fields arrive only inside
+  the `custom_fields` attribute, and plugin models are not offered.
+- No tenant mapping. Use an `inventory_filter` rule on `tenant`, or a token whose
+  Nautobot permissions enforce the boundary.
+- Interfaces carry no IP-address edge: Nautobot assigns addresses to interfaces through
+  a separate many-to-many table.
+
+## Tested releases
+
+The integration tests run the provider through the shared provider contract against
+real Nautobot servers on every pull request that touches it, on `main` and nightly:
+the newest patch of the long-term 2.4 line and of the two newest 3.x minor versions
+(currently 2.4.48, 3.2.11 and 3.3.0). The nightly run also tries the newest Nautobot
+release. See `CONTRIBUTING.md` in the repository root for running them locally.

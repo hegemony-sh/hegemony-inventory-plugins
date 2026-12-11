@@ -1,0 +1,176 @@
+# SPDX-FileCopyrightText: 2026 Rexonix s.r.o.
+# SPDX-FileContributor: Jakub Trávník <jakub.travnik@gmail.com>
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""The Nautobot provider through the shared contract, against a real Nautobot.
+
+``scripts/run_nautobot_integration.py`` starts Nautobot; this module fills it through
+the REST API once per run and replays the platform's flows against it. A Nautobot
+release that changes what the provider reads fails here, not in an operator's sync.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+
+import pytest
+
+from hegemony_inventory_nautobot import NautobotInventoryProvider
+from hegemony_inventory_sdk import InventoryLimits, InventoryProviderError, ProviderErrorCode
+from tests.contract.inventory_contract import (
+    ExpectedDevice,
+    ExpectedInventory,
+    ExpectedSite,
+    InventoryProviderContract,
+    context,
+)
+from tests.integration import nautobot_seed
+from tests.inventory_fakes import FakePlatformServices
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.skipif(
+        not (nautobot_seed.URL and nautobot_seed.TOKEN),
+        reason="needs NAUTOBOT_URL and NAUTOBOT_TOKEN; see run_nautobot_integration.py",
+    ),
+]
+
+PROVIDER_ID = "nautobot:contract"
+TOKEN_REF = "{{ secret('vault://inventory/nautobot/token') }}"
+# A token Nautobot never issued, shaped like a real one.
+WRONG_TOKEN = "2" * 40
+
+
+def nautobot_provider(provider_id: str, *, token: str | None = None, **config):
+    return NautobotInventoryProvider(
+        provider_id=provider_id,
+        config={"url": nautobot_seed.URL, "token_ref": TOKEN_REF, **config},
+        services=FakePlatformServices(
+            token=nautobot_seed.TOKEN if token is None else token,
+            provider_id=provider_id,
+            provider_type="nautobot",
+            limits=InventoryLimits(
+                max_provider_pages=100, max_run_targets=100_000, max_preview_devices=500
+            ),
+        ),
+    )
+
+
+@pytest.fixture(scope="module")
+def seeded() -> Iterator[nautobot_seed.Seeded]:
+    with nautobot_seed.client() as api:
+        seeded = nautobot_seed.seed_contract_data(api)
+    yield seeded
+    with nautobot_seed.client() as api:
+        nautobot_seed.delete_seeded(api, seeded)
+
+
+def expected_inventory(seeded: nautobot_seed.Seeded) -> ExpectedInventory:
+    """What the seed holds, keyed as the provider reports it.
+
+    Every Nautobot location becomes a site, keyed by its UUID, with its parent as the
+    site's parent; devices are keyed by their UUID and reached at their primary address.
+    """
+    loc = seeded.locations
+    device_sites = {"edge-router-1": "ams01", "core-switch-1": "ams01", "edge-router-2": "lon01"}
+    return ExpectedInventory(
+        devices={
+            pk: ExpectedDevice(name, seeded.device_ips[name], loc[device_sites[name]])
+            for name, pk in seeded.devices.items()
+        },
+        sites={
+            loc["emea"]: ExpectedSite("EMEA"),
+            loc["nl"]: ExpectedSite("Netherlands", loc["emea"]),
+            loc["ams01"]: ExpectedSite("Amsterdam DC", loc["nl"]),
+            loc["lon01"]: ExpectedSite("London DC", loc["emea"]),
+        },
+        objects={
+            "nautobot.vlan": frozenset(seeded.vlans.values()),
+            "nautobot.prefix": frozenset(seeded.prefixes.values()),
+            "nautobot.tenant": frozenset({seeded.tenant}),
+            "nautobot.location_type": frozenset(seeded.location_types.values()),
+        },
+    )
+
+
+class TestNautobotProviderContract(InventoryProviderContract):
+    @pytest.fixture
+    def make_provider(self, seeded):
+        # No grace window: the seed is seconds old, so the default 300 s would put every
+        # record inside a delta read and hide a `__gt` where `__gte` belongs.
+        return lambda: nautobot_provider(PROVIDER_ID, delta_grace_seconds=0)
+
+    @pytest.fixture
+    def expected(self, seeded) -> ExpectedInventory:
+        return expected_inventory(seeded)
+
+    @pytest.fixture
+    def delta_exact(self) -> bool:
+        return True  # make_provider has no grace window
+
+    @pytest.fixture
+    def device_object_type(self) -> str:
+        return "nautobot.device"
+
+    @pytest.fixture
+    def broken_provider(self) -> NautobotInventoryProvider:
+        return nautobot_provider(PROVIDER_ID, token=WRONG_TOKEN)
+
+    @pytest.fixture
+    def secret_values(self) -> tuple[str, ...]:
+        # Both tokens: an error must not echo the one it rejected either.
+        return (nautobot_seed.TOKEN, WRONG_TOKEN)
+
+    async def test_wrong_token_is_refused_by_nautobot(self, broken_provider):
+        """The broken provider reaches Nautobot, which refuses its token."""
+        with pytest.raises(InventoryProviderError) as raised:
+            await broken_provider.list_objects(
+                "nautobot.device",
+                limit=1,
+                context=context(broken_provider, "auto_sync_objects:nautobot.device"),
+            )
+        assert raised.value.envelope.code == ProviderErrorCode.AUTH_FAILED
+
+    async def test_filters_narrow_the_device_family(self, seeded):
+        """A configured rule reaches Nautobot as a filter Nautobot itself applies."""
+        provider = nautobot_provider(
+            PROVIDER_ID,
+            inventory_filter={
+                "queries": {
+                    "nautobot.device": [
+                        {"field": "name", "lookup": "starts_with", "value": "edge-"}
+                    ]
+                }
+            },
+        )
+        objects = await provider.list_objects(
+            "nautobot.device", context=context(provider, "preview")
+        )
+        assert {o.name for o in objects} == {"edge-router-1", "edge-router-2"}
+        # A device the rules leave out is not found by id either.
+        with pytest.raises(InventoryProviderError) as raised:
+            await provider.get_object(
+                "nautobot.device",
+                seeded.devices["core-switch-1"],
+                context=context(provider, "get_object"),
+            )
+        assert raised.value.envelope.code == ProviderErrorCode.NOT_FOUND
+
+    async def test_device_attributes_read_through_one_level(self, seeded):
+        """depth=1 gives the related names the bindings and the UI read."""
+        provider = nautobot_provider(PROVIDER_ID)
+        obj = await provider.get_object(
+            "nautobot.device",
+            seeded.devices["edge-router-1"],
+            context=context(provider, "get_object"),
+        )
+        attributes = obj.attributes
+        assert attributes["status"] == "Active"
+        assert attributes["role"] == "Edge"
+        assert attributes["platform"] == "cisco_xe"
+        assert attributes["platform_name"] == "IOS XE"
+        assert attributes["device_type"] == "Router 1000"
+        assert attributes["location"] == "Amsterdam DC"
+        assert attributes["tenant"] == "Contract"
+        assert attributes["primary_ip4"] == "10.0.0.1/32"
