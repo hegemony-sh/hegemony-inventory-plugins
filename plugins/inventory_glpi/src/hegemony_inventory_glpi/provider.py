@@ -66,6 +66,7 @@ _AUTH_REFUSALS = (
     "ERROR_GLPI_LOGIN",
     "ERROR_LOGIN_PARAMETERS_MISSING",
     "ERROR_LOGIN_WITH_CREDENTIALS_DISABLED",
+    "ERROR_LOGIN_WITH_TOKEN_DISABLED",
     "ERROR_WRONG_APP_TOKEN_PARAMETER",
     "ERROR_APP_TOKEN_PARAMETERS_MISSING",
     "ERROR_SESSION_TOKEN_INVALID",
@@ -93,7 +94,10 @@ def _total(content_range: str | None) -> int | None:
         return None
     _, _, total = content_range.rpartition("/")
     total = total.strip()
-    return int(total) if total.isdigit() else None
+    # ASCII digits only, and short: int() refuses "²" and very long numbers alike.
+    if not total.isascii() or not total.isdigit() or len(total) > 18:
+        return None
+    return int(total)
 
 
 def _sort_key(value: Any) -> int:
@@ -392,6 +396,15 @@ class GlpiInventoryProvider(InventoryProvider):
                     operation,
                     safe_details={"page": page, "result_index": index},
                 )
+            ident = item.get("id")
+            # Every row is keyed by its id: rows are told apart and named by it.
+            if isinstance(ident, bool) or not isinstance(ident, int | str):
+                raise self._http.error(
+                    ProviderErrorCode.PAGINATION_FAILED,
+                    "GLPI list result has no usable id",
+                    operation,
+                    safe_details={"page": page, "result_index": index},
+                )
             rows.append(cast(dict[str, Any], item))
         return rows
 
@@ -425,8 +438,12 @@ class GlpiInventoryProvider(InventoryProvider):
                 )
             response = await session.get(self._list_path(family, search, start, size), operation)
             rows = self._rows(response.data, operation, pages)
-            fresh = [row for row in rows if row.get("id") not in seen]
-            seen.update(row.get("id") for row in rows)
+            fresh = []
+            for row in rows:
+                # Kept once, whether it repeats on this page or an earlier one.
+                if row["id"] not in seen:
+                    seen.add(row["id"])
+                    fresh.append(row)
             if fresh:
                 yield [self._prepare(family, row) for row in fresh]
             if not rows:
@@ -530,8 +547,12 @@ class GlpiInventoryProvider(InventoryProvider):
         # Every GLPI item is keyed by a whole number; anything else names nothing.
         if not identifier.isascii() or not identifier.isdigit():
             raise self._not_found(object_type, identifier, context.operation)
+        # Leading zeros dropped as text: int() refuses very long numbers, and no GLPI
+        # id (an unsigned 32-bit column) has more than ten digits.
+        number = identifier.lstrip("0") or "0"
+        if len(number) > 10:
+            raise self._not_found(object_type, identifier, context.operation)
         search = self._search(family, None, context.operation)
-        number = str(int(identifier))
         # The id column takes one searchText, so a configured id rule is checked here
         # before the requested id replaces it; otherwise the rule would be lost.
         scope = search.get("id")

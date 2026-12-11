@@ -140,11 +140,15 @@ class MockGlpi:
         self.closed = 0
         self.session_answer: Any = {"session_token": SESSION}
         self.kill_status = 200
+        #: An answer initSession gives in place of a session, as (status, body).
+        self.session_refusal: tuple[int, Any] | None = None
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         path = request.url.path
         if path == f"{API}/initSession":
+            if self.session_refusal is not None:
+                return httpx.Response(self.session_refusal[0], json=self.session_refusal[1])
             if request.headers.get("Authorization") != f"user_token {USER_TOKEN}":
                 return httpx.Response(401, json=["ERROR_GLPI_LOGIN_USER_TOKEN", "invalid"])
             if request.headers.get("App-Token") != APP_TOKEN:
@@ -425,8 +429,9 @@ async def test_a_row_read_twice_is_kept_once(glpi):
     """A row deleted mid-read moves later rows up: the boundary row comes back again."""
     answers = iter(
         [
-            ([{"id": 1}, {"id": 2}], "0-1/4"),
-            ([{"id": 2}, {"id": 3}], "2-3/4"),
+            ([{"id": 1}, {"id": 2}], "0-1/6"),
+            ([{"id": 2}, {"id": 3}], "2-3/6"),
+            ([{"id": 4}, {"id": 4}], "4-5/6"),
         ]
     )
 
@@ -436,12 +441,19 @@ async def test_a_row_read_twice_is_kept_once(glpi):
 
     glpi.routes[f"{API}/Manufacturer"] = answer
     objects = await _provider({"page_size": 2}).list_objects("glpi.manufacturer", context=_ctx())
-    assert [o.external_id for o in objects] == ["1", "2", "3"]
+    # Kept once whether it repeats across pages or on one page.
+    assert [o.external_id for o in objects] == ["1", "2", "3", "4"]
 
 
-async def test_a_full_page_without_content_range_is_refused(glpi):
+@pytest.mark.parametrize(
+    "content_range",
+    [None, "0-1/\u00b2", pytest.param("0-1/" + "9" * 5000, id="5000-digits"), "0-1/x"],
+)
+async def test_a_full_page_without_content_range_is_refused(glpi, content_range):
+    # Latin-1 bytes: a header GLPI could send that httpx will not build from text.
+    headers = {"Content-Range": content_range.encode("latin-1")} if content_range else {}
     glpi.routes[f"{API}/Manufacturer"] = lambda request: httpx.Response(
-        200, json=[{"id": 1}, {"id": 2}]
+        200, json=[{"id": 1}, {"id": 2}], headers=headers
     )
     with pytest.raises(InventoryProviderError) as raised:
         await _provider({"page_size": 2}).list_objects("glpi.manufacturer", context=_ctx())
@@ -452,7 +464,9 @@ async def test_a_full_page_without_content_range_is_refused(glpi):
     assert [o.external_id for o in objects] == ["1"]
 
 
-@pytest.mark.parametrize("body", [{"id": 1}, [1, 2], "x"])
+@pytest.mark.parametrize(
+    "body", [{"id": 1}, [1, 2], "x", [{"name": "no id"}], [{"id": []}], [{"id": True}]]
+)
 async def test_a_list_that_is_not_a_list_of_objects_is_refused(glpi, body):
     glpi.routes[f"{API}/Manufacturer"] = body
     with pytest.raises(InventoryProviderError) as raised:
@@ -586,7 +600,26 @@ async def test_a_configured_id_rule_still_scopes_a_single_read(
     assert glpi.query()["searchText[id]"] == [f"^{inside}$"]
 
 
-@pytest.mark.parametrize("external_id", ["", "abc", "-1", "1.0", "../x", "٣"])
+async def test_leading_zeros_name_the_same_object(glpi):
+    glpi.routes[f"{API}/NetworkEquipment"] = _rows([_device()])
+    obj = await _provider().get_object("glpi.network_equipment", "0007", context=_ctx())
+    assert obj.external_id == "7"
+    assert glpi.query()["searchText[id]"] == ["^7$"]
+
+
+@pytest.mark.parametrize(
+    "external_id",
+    [
+        "",
+        "abc",
+        "-1",
+        "1.0",
+        "../x",
+        "٣",
+        "12345678901",
+        pytest.param("9" * 5000, id="5000-digits"),
+    ],
+)
 async def test_an_id_that_is_not_a_number_is_not_found_without_asking(glpi, external_id):
     with pytest.raises(InventoryProviderError) as raised:
         await _provider().get_object("glpi.location", external_id, context=_ctx())
@@ -636,6 +669,20 @@ async def test_a_wrong_app_token_is_an_auth_failure_with_glpis_reason(glpi):
         "ERROR_WRONG_APP_TOKEN_PARAMETER: parameter app_token seems wrong"
     )
     assert "wrong-app-token" not in str(envelope.to_dict())
+
+
+async def test_token_login_switched_off_is_an_auth_failure(glpi):
+    glpi.session_refusal = (
+        400,
+        ["ERROR_LOGIN_WITH_TOKEN_DISABLED", "Login with external token disabled"],
+    )
+    with pytest.raises(InventoryProviderError) as raised:
+        await _provider().list_objects("glpi.location", context=_ctx())
+    envelope = raised.value.envelope
+    assert envelope.code == ProviderErrorCode.AUTH_FAILED
+    assert envelope.safe_details["source_detail"] == (
+        "ERROR_LOGIN_WITH_TOKEN_DISABLED: Login with external token disabled"
+    )
 
 
 async def test_without_an_app_token_none_is_sent(glpi):
