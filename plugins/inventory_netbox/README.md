@@ -33,7 +33,7 @@ rendered automatically and `token_ref` gets a secret picker.
 
 | Field | Required | Default | Notes |
 |---|---|---|---|
-| `url` | yes | — | NetBox base URL, e.g. `https://netbox.example.com` |
+| `url` | yes | — | NetBox base URL, e.g. `https://netbox.example.com`. Redirects are not followed: a 3xx answer is reported as an error, so set the address NetBox is served at |
 | `token_ref` | yes | — | Secret **reference** to the API token, e.g. `{{ secret('vault://netbox/token') }}` — never the raw token |
 | `auth_scheme` | no | `Bearer` | Authorization scheme prefixed to the resolved token |
 | `auth_fallback_schemes` | no | `["Token"]` | Schemes retried on auth failure |
@@ -50,7 +50,7 @@ rendered automatically and `token_ref` gets a secret picker.
 | `page_size` | no | `100` | Records requested per NetBox API page (1–1000) |
 | `delta_grace_seconds` | no | `300` | How far behind the recorded marker a delta read starts (non-negative). See [Reading only what changed](#reading-only-what-changed) |
 | `timeout_seconds` | no | `10` | Per-request timeout |
-| `max_response_bytes` | no | `67108864` | Largest response body this provider will read. A timeout bounds how *long* a read may take; this bounds how *much* it may return, which is a different failure — a source answering steadily and forever never goes quiet. Generous by default because `/api/schema/` really is several megabytes. |
+| `max_response_bytes` | no | `67108864` | Largest response body this provider will read. A timeout bounds how *long* a read may take; this bounds how *much* it may return, which is a different failure — a source answering steadily and forever never goes quiet. A gzip or deflate response is held to it as it inflates, not after. Generous by default because `/api/schema/` really is several megabytes. |
 
 ### Reading only what changed
 

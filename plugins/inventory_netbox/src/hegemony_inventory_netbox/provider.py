@@ -7,21 +7,16 @@
 
 from __future__ import annotations
 
-import asyncio
 import builtins
 import hashlib
-import json
 import re
-import zlib
 from collections.abc import AsyncIterator, Iterable, Iterator, Mapping
-from contextlib import AsyncExitStack, contextmanager
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from time import monotonic
-from typing import Any, cast
-from urllib.parse import ParseResult, quote, unquote, urlencode, urljoin, urlparse
-
-import httpx
+from typing import Any
+from urllib.parse import quote, unquote, urlencode, urlparse
 
 from hegemony_inventory_sdk import (
     Capability,
@@ -44,6 +39,7 @@ from hegemony_inventory_sdk import (
     map_records,
 )
 
+from ._http import HttpSettings, HttpSource, origin_of
 from .bindings import bindings_for
 from .config import NetBoxProviderConfig
 from .derive import (
@@ -59,95 +55,10 @@ from .filters import LOOKUP_SUFFIX as _SCOPE_LOOKUP_SUFFIX, intersect_queries as
 from .object_types import ALL_OBJECT_TYPE_IDS, NetBoxObjectType, sources_for
 from .overlay import SKIP_PLUGINS
 
-KNOWN_AUTH_SCHEMES = frozenset({"bearer", "token", "basic"})
 _PLUGIN_PATH = re.compile(r"/api/plugins/(?P<app>[^/]+)/")
 # Room for any name someone types into NetBox, and the platform's column; a PEM public
 # key is several times this.
 _NAME_MAX_CHARS = 255
-# The longest a resolved token is reused before it is looked up again.
-_TOKEN_REUSE_SECONDS = 300.0
-# How much of a refused request's body is read for NetBox's reason, and how much of
-# that reason is kept. NetBox's own messages are one short sentence.
-_REFUSAL_BODY_MAX_BYTES = 4096
-_REFUSAL_DETAIL_MAX_CHARS = 300
-
-
-async def _read_refusal_body(response: httpx.Response) -> bytes:
-    """At most :data:`_REFUSAL_BODY_MAX_BYTES` of a refused response's body, decoded.
-
-    Read raw and inflated here rather than through ``aiter_bytes``, which decodes each
-    network chunk whole before handing it over, so a compressed chunk can expand to far
-    more than the cap before the cap is looked at. ``zlib`` is told how much it may
-    produce instead. An encoding other than gzip or deflate is not unpacked at all:
-    nothing in an error body is worth a decoder without that bound.
-
-    A response already read -- by a transport that buffers, as httpx's own test
-    responses do -- cannot be streamed again, and its decoding has already happened, so
-    what it holds is used as it is.
-    """
-    if response.is_stream_consumed:
-        try:
-            return response.content[:_REFUSAL_BODY_MAX_BYTES]
-        except httpx.ResponseNotRead:
-            return b""
-    encoding = response.headers.get("content-encoding", "").strip().lower()
-    if encoding in {"", "identity"}:
-        inflater = None
-    elif encoding in {"gzip", "x-gzip", "deflate"}:
-        # 32 + MAX_WBITS takes the gzip and the zlib wrapper alike.
-        inflater = zlib.decompressobj(32 + zlib.MAX_WBITS)
-    else:
-        return b""
-    body = bytearray()
-    try:
-        async for raw in response.aiter_raw():
-            # Never zero: the loop stops once the body is full, and zlib reads a
-            # max_length of zero as no limit at all.
-            room = _REFUSAL_BODY_MAX_BYTES - len(body)
-            body += raw[:room] if inflater is None else inflater.decompress(raw, room)
-            if len(body) >= _REFUSAL_BODY_MAX_BYTES:
-                break
-    except (httpx.HTTPError, zlib.error):
-        return b""
-    return bytes(body)
-
-
-def _refusal_detail(body: bytes, token: str | None) -> str | None:
-    """NetBox's ``detail`` string from a refused response's body, fit to show.
-
-    It lands in logs and in the sync history, so it is flattened to one line and cut
-    short, and the token is masked in case something in front of NetBox echoes the
-    header back. The masking comes first, on the text as it arrived: cut first, and a
-    token straddling the cut leaves its front half behind, which no longer matches the
-    whole token to be masked.
-    """
-    try:
-        payload = json.loads(body)
-    except (ValueError, RecursionError):
-        # RecursionError: json gives up on deeply nested arrays or objects.
-        return None
-    detail = payload.get("detail") if isinstance(payload, dict) else None
-    if not isinstance(detail, str):
-        return None
-    for secret in _token_forms(token):
-        detail = detail.replace(secret, "***")
-    flattened = " ".join("".join(ch if ch.isprintable() else " " for ch in detail).split())
-    if len(flattened) > _REFUSAL_DETAIL_MAX_CHARS:
-        flattened = flattened[: _REFUSAL_DETAIL_MAX_CHARS - 1].rstrip() + "…"
-    return flattened or None
-
-
-def _token_forms(token: str | None) -> builtins.list[str]:
-    """Each form of ``token`` an echo could carry, longest first.
-
-    The token as stored, without the scheme it may be stored with, and a v2 token's
-    secret half (``nbt_<key>.<secret>``), which is what grants access even when echoed
-    on its own. Forms too short to be a secret are left alone rather than masked out of
-    ordinary words.
-    """
-    stripped = (token or "").strip()
-    forms = {stripped, stripped.partition(" ")[2].strip(), stripped.rpartition(".")[2]}
-    return sorted((form for form in forms if len(form) >= 8), key=len, reverse=True)
 
 
 def _is_readable_name(value: str) -> bool:
@@ -165,6 +76,27 @@ def _withheld_plugin(url: str) -> str | None:
     if match is not None and match["app"] in SKIP_PLUGINS:
         return match["app"]
     return None
+
+
+class _NetBoxSource(HttpSource):
+    """The shared reader, refusing any URL into a credential-store plugin.
+
+    Checked on every URL the reader sends, pagination links included, rather than where
+    families are offered: the platform names the endpoint in the mapping it sends, and
+    a mapping from a discovery made before a plugin was withheld still names it.
+    """
+
+    def request_url(self, path_or_url: str, operation: str, *, base_url: str | None = None) -> str:
+        url = super().request_url(path_or_url, operation, base_url=base_url)
+        withheld = _withheld_plugin(url)
+        if withheld is not None:
+            raise self.error(
+                ProviderErrorCode.MALFORMED_QUERY,
+                f"NetBox plugin '{withheld}' stores credentials and is never read",
+                operation,
+                safe_details={"plugin": withheld},
+            )
+        return url
 
 
 def _query_to_expr(query: Mapping[str, Any] | None) -> str:
@@ -244,13 +176,6 @@ class _DiscoveryRequired(ValueError):
     """A scope rule names a filter that only this instance's own schema can vouch for."""
 
 
-def _httpx_origin(url: str) -> tuple[str, str, int | None]:
-    """Scheme, host and port as httpx reads them when it sends ``url``."""
-    parsed = httpx.URL(url)
-    port = parsed.port or {"http": 80, "https": 443}.get(parsed.scheme)
-    return (parsed.scheme, parsed.host, port)
-
-
 class NetBoxInventoryProvider(InventoryProvider):
     provider_type = "netbox"
     capabilities = frozenset(
@@ -273,13 +198,29 @@ class NetBoxInventoryProvider(InventoryProvider):
         self.config = NetBoxProviderConfig.model_validate(config or {})
         self._services = services
         self._object_sources: dict[str, NetBoxObjectType] = sources_for(ALL_OBJECT_TYPE_IDS)
-        # (token_ref, when it was resolved, the token) -- see _token.
-        self._resolved_token: tuple[str, float, str | None] | None = None
+        self._http = _NetBoxSource(
+            HttpSettings(
+                product="NetBox",
+                base_url=str(self.config.url),
+                token_ref=self.config.token_ref,
+                # NetBox reads the token version from the token itself, so on a release
+                # that knows both schemes they answer alike, and on one that knows only
+                # the fallback it is the fallback's refusal that says why.
+                auth_schemes=(self.config.auth_scheme, *self.config.auth_fallback_schemes),
+                verify_tls=self.config.verify_tls,
+                timeout_seconds=self.config.timeout_seconds,
+                max_response_bytes=self.config.max_response_bytes,
+                public_url=str(self.config.public_url) if self.config.public_url else None,
+            ),
+            provider_id=provider_id,
+            provider_type=self.provider_type,
+            services=services,
+        )
 
     @property
     def discovery_cache_key(self) -> str:
         url = urlparse(str(self.config.discovery_url or self.config.url))
-        scheme, host, port = self._origin(url)
+        scheme, host, port = origin_of(url)
         identity = f"{scheme}://{host.lower()}:{port}{url.path.rstrip('/')}"
         # Version the derivation contract as well as the instance identity.
         return hashlib.sha256(f"netbox-schema-v2:{identity}".encode()).hexdigest()
@@ -927,327 +868,6 @@ class NetBoxInventoryProvider(InventoryProvider):
             return None
         return compare_to_catalogue(derived, custom_fields=len(custom_fields))
 
-    async def _request_json(
-        self,
-        path_or_url: str,
-        context: ProviderCallContext,
-        *,
-        client: httpx.AsyncClient | None = None,
-        method: str = "GET",
-        base_url: str | None = None,
-    ) -> dict[str, Any]:
-        base_url = base_url or str(self.config.url)
-        await self._services.validate_url(base_url, operation=context.operation)
-        url = self._request_url(path_or_url, context.operation, base_url=base_url)
-        # Checked here, where every read passes, rather than where families are offered:
-        # the platform names the endpoint in the mapping it sends, and a mapping from a
-        # discovery made before a plugin was withheld still names it.
-        withheld = _withheld_plugin(url)
-        if withheld is not None:
-            raise self._error(
-                ProviderErrorCode.MALFORMED_QUERY,
-                f"NetBox plugin '{withheld}' stores credentials and is never read",
-                context.operation,
-                safe_details={"plugin": withheld},
-            )
-        token = await self._token(context.operation)
-        authorization_values = self._authorization_header_values(token)
-        retry_attempts = 4
-        async with AsyncExitStack() as stack:
-            if client is None:
-                client = await stack.enter_async_context(
-                    httpx.AsyncClient(
-                        timeout=self.config.timeout_seconds,
-                        verify=self.config.verify_tls,
-                        follow_redirects=False,
-                    )
-                )
-            for attempt in range(retry_attempts):
-                for auth_index, authorization in enumerate(authorization_values):
-                    headers = {"Authorization": authorization} if authorization else {}
-                    try:
-                        # Streamed rather than fetched whole: the status arrives before
-                        # the body does, so an error response is read only as far as
-                        # _auth_failed needs, and a success is read under the cap in
-                        # _read_capped.
-                        async with client.stream(method, url, headers=headers) as resp:
-                            if (
-                                resp.status_code in {401, 403}
-                                and auth_index < len(authorization_values) - 1
-                            ):
-                                continue
-                            if resp.status_code in {401, 403}:
-                                # The last scheme's answer is the one reported: NetBox
-                                # reads the token version from the token itself, so on a
-                                # release that knows both schemes they answer alike, and
-                                # on one that knows only the fallback it is the fallback
-                                # that says why. The token is forgotten, so a secret
-                                # rotated since it was read is read again next time.
-                                self._resolved_token = None
-                                raise await self._auth_failed(resp, token, context.operation)
-                            if resp.status_code == 404:
-                                raise self._error(
-                                    ProviderErrorCode.NOT_FOUND,
-                                    "NetBox resource not found",
-                                    context.operation,
-                                )
-                            if resp.status_code == 429 or resp.status_code >= 500:
-                                if attempt < retry_attempts - 1:
-                                    await asyncio.sleep(0.2 * (2**attempt))
-                                    break
-                                raise self._error(
-                                    ProviderErrorCode.UNAVAILABLE,
-                                    "NetBox provider is unavailable",
-                                    context.operation,
-                                    retryable=True,
-                                )
-                            if 400 <= resp.status_code < 500:
-                                raise self._client_error(resp, context.operation)
-                            body = await self._read_capped(resp, context.operation)
-                        try:
-                            data = json.loads(body)
-                        except (ValueError, RecursionError) as exc:
-                            # RecursionError: json gives up on deep nesting.
-                            raise InventoryProviderError.from_exception(
-                                provider_id=self.id,
-                                provider_type=self.provider_type,
-                                operation=context.operation,
-                                code=ProviderErrorCode.SCHEMA_VALIDATION_FAILED,
-                                message="NetBox response was not valid JSON",
-                                exc=exc,
-                            ) from exc
-                        if not isinstance(data, dict):
-                            raise self._error(
-                                ProviderErrorCode.SCHEMA_VALIDATION_FAILED,
-                                "NetBox response was not a JSON object",
-                                context.operation,
-                            )
-                        return data
-                    except httpx.TimeoutException as exc:
-                        if attempt < retry_attempts - 1:
-                            await asyncio.sleep(0.2 * (2**attempt))
-                            break
-                        raise InventoryProviderError.from_exception(
-                            provider_id=self.id,
-                            provider_type=self.provider_type,
-                            operation=context.operation,
-                            code=ProviderErrorCode.TIMEOUT,
-                            message="NetBox request timed out",
-                            exc=exc,
-                            retryable=True,
-                        ) from exc
-                    except httpx.TransportError as exc:
-                        if attempt < retry_attempts - 1:
-                            await asyncio.sleep(0.2 * (2**attempt))
-                            break
-                        raise InventoryProviderError.from_exception(
-                            provider_id=self.id,
-                            provider_type=self.provider_type,
-                            operation=context.operation,
-                            code=ProviderErrorCode.UNAVAILABLE,
-                            message="NetBox transport failed",
-                            exc=exc,
-                            retryable=True,
-                        ) from exc
-        raise self._error(
-            ProviderErrorCode.UNAVAILABLE,
-            "NetBox provider request failed",
-            context.operation,
-            retryable=True,
-        )
-
-    async def _token(self, operation: str) -> str | None:
-        """The API token, resolved once for this provider rather than once per request.
-
-        The platform builds a provider for each sync and each API request, and a sync
-        reads every family, one request or more each. Resolving per request meant a
-        secret-backend round trip per request -- about a hundred Vault logins in one
-        sync. So the token is kept for the provider's life, which is one sync, but for
-        no longer than :data:`_TOKEN_REUSE_SECONDS` in case a provider outlives that,
-        and it is dropped when NetBox refuses it (see _request_json).
-        """
-        ref = self.config.token_ref
-        now = monotonic()
-        cached = self._resolved_token
-        if cached is not None and cached[0] == ref and now - cached[1] < _TOKEN_REUSE_SECONDS:
-            return cached[2]
-        token = await self._services.resolve_secret_ref(ref, operation=operation)
-        self._resolved_token = (ref, now, token)
-        return token
-
-    def _request_url(self, path_or_url: str, operation: str, *, base_url: str | None = None) -> str:
-        base_url = base_url or str(self.config.url)
-        # The origin is checked on the URL that is sent, never on the link as written:
-        # "/https://other.host/" has no host of its own but joins to one. httpx parses the
-        # URL again to send it, so its reading has to agree as well.
-        try:
-            link = urlparse(path_or_url)
-            url = path_or_url
-            if not (link.scheme or link.netloc):
-                url = urljoin(base_url.rstrip("/") + "/", path_or_url.lstrip("/"))
-            target = urlparse(url)
-            malformed = target.scheme not in {"http", "https"} or not target.hostname
-            same_origin = not malformed and (
-                self._origin(target) == self._origin(urlparse(base_url))
-                and _httpx_origin(url) == _httpx_origin(base_url)
-            )
-        except (ValueError, httpx.InvalidURL) as exc:
-            raise self._error(
-                ProviderErrorCode.SCHEMA_VALIDATION_FAILED,
-                "NetBox pagination URL is malformed",
-                operation,
-            ) from exc
-        if malformed:
-            raise self._error(
-                ProviderErrorCode.SCHEMA_VALIDATION_FAILED,
-                "NetBox pagination URL is malformed",
-                operation,
-            )
-        if not same_origin:
-            raise self._error(
-                ProviderErrorCode.SCHEMA_VALIDATION_FAILED,
-                "NetBox pagination URL must stay on the configured provider origin",
-                operation,
-                # No host detail: NetBox chose it, and it can carry the token
-                # (https://<token>.example/), which this check runs before reading.
-            )
-        return url
-
-    def _origin(self, parsed_url: ParseResult) -> tuple[str, str, int | None]:
-        port = parsed_url.port
-        if port is None and parsed_url.scheme == "https":
-            port = 443
-        elif port is None and parsed_url.scheme == "http":
-            port = 80
-        return (parsed_url.scheme, parsed_url.hostname or "", port)
-
-    def _authorization_header_values(self, token: str | None) -> builtins.list[str | None]:
-        if token is None:
-            return [None]
-        stripped = token.strip()
-        if not stripped:
-            return [None]
-        prefix, _, remainder = stripped.partition(" ")
-        if remainder and prefix.lower() in KNOWN_AUTH_SCHEMES:
-            return [stripped]
-        schemes = [self.config.auth_scheme, *self.config.auth_fallback_schemes]
-        seen: set[str] = set()
-        headers: builtins.list[str | None] = []
-        for scheme in schemes:
-            normalized = scheme.strip()
-            key = normalized.lower()
-            if not normalized or key in seen:
-                continue
-            seen.add(key)
-            headers.append(f"{normalized} {stripped}")
-        if headers:
-            return headers
-        return [stripped]
-
-    async def _read_capped(self, response: httpx.Response, operation: str) -> bytes:
-        """Read a streamed body, refusing one that grows past the configured cap.
-
-        A timeout bounds how long a read may take. Nothing bounded how much it may
-        return, and the two are not the same failure: a source that answers steadily and
-        forever never trips a timeout, and the body is buffered in the API process
-        before anything parses it. So the read stops at a byte count rather than only at
-        a clock.
-
-        The declared ``Content-Length`` is checked first where there is one, so an
-        oversized response costs nothing to refuse, but it is only an optimisation --
-        the header is the sender's claim about itself. The running total is what
-        actually decides, which is what makes a chunked response with no length, or one
-        whose length lies, no different from any other.
-        """
-        cap = self.config.max_response_bytes
-        declared = response.headers.get("content-length")
-        if declared is not None:
-            try:
-                if int(declared) > cap:
-                    raise self._too_large(operation, cap)
-            except ValueError:
-                # An unparsable length decides nothing; the running total still does.
-                pass
-        chunks: builtins.list[bytes] = []
-        total = 0
-        async for chunk in response.aiter_bytes():
-            total += len(chunk)
-            if total > cap:
-                # Abandoned unparsed, and the `async with` closes the connection on the
-                # way out rather than draining what is left of the body.
-                raise self._too_large(operation, cap)
-            chunks.append(chunk)
-        return b"".join(chunks)
-
-    def _too_large(self, operation: str, cap: int) -> InventoryProviderError:
-        """The one error a capped read raises; not retryable, because a retry reads it again."""
-        return self._error(
-            ProviderErrorCode.SCHEMA_VALIDATION_FAILED,
-            f"NetBox response exceeded the {cap}-byte limit for this provider",
-            operation,
-            retryable=False,
-            safe_details={"max_response_bytes": cap},
-        )
-
-    async def _auth_failed(
-        self, response: httpx.Response, token: str | None, operation: str
-    ) -> InventoryProviderError:
-        """The error for a refused token, carrying NetBox's own reason where it gave one.
-
-        NetBox answers every refusal with a 403 and says why in ``detail``: an unknown
-        token, an expired or disabled one, a source address outside the token's allowed
-        IPs. Those are different fixes on the NetBox side, and the status code alone
-        cannot tell them apart, so the reason is worth the few bytes it costs to read.
-
-        Only a small prefix of the body is read (see :func:`_read_refusal_body`), and
-        only a string ``detail`` is kept: a proxy's HTML error page carries nothing to
-        report. See :func:`_refusal_detail` for what is done to the text before it is
-        shown.
-        """
-        detail = _refusal_detail(await _read_refusal_body(response), token)
-        safe_details: dict[str, Any] = {"status_code": response.status_code}
-        message = "NetBox authentication failed"
-        if detail:
-            safe_details["netbox_detail"] = detail
-            message = f"{message}: {detail}"
-        return self._error(
-            ProviderErrorCode.AUTH_FAILED,
-            message,
-            operation,
-            safe_details=safe_details,
-        )
-
-    def _client_error(self, response: httpx.Response, operation: str) -> InventoryProviderError:
-        status_code = response.status_code
-        safe_details = {"status_code": status_code}
-        if status_code in {401, 403}:
-            return self._error(
-                ProviderErrorCode.AUTH_FAILED,
-                "NetBox authentication failed",
-                operation,
-                safe_details=safe_details,
-            )
-        if status_code == 404:
-            return self._error(
-                ProviderErrorCode.NOT_FOUND,
-                "NetBox resource not found",
-                operation,
-                safe_details=safe_details,
-            )
-        if status_code in {400, 422}:
-            return self._error(
-                ProviderErrorCode.MALFORMED_QUERY,
-                "NetBox rejected the query or request",
-                operation,
-                safe_details=safe_details,
-            )
-        return self._error(
-            ProviderErrorCode.UNAVAILABLE,
-            f"NetBox provider returned HTTP {status_code}",
-            operation,
-            safe_details=safe_details,
-        )
-
     def _page_sized(self, path: str) -> str:
         """The first page of ``path``: sized by ``page_size`` and ordered by ``id``.
 
@@ -1272,58 +892,25 @@ class NetBoxInventoryProvider(InventoryProvider):
         separator = "&" if "?" in path else "?"
         return f"{path}{separator}{additions}"
 
-    async def _iter_paginated(
+    async def _request_json(
         self,
-        path: str,
+        path_or_url: str,
         context: ProviderCallContext,
         *,
-        page_limit: int,
+        method: str = "GET",
+        base_url: str | None = None,
+    ) -> dict[str, Any]:
+        return await self._http.request_json(
+            path_or_url, context.operation, method=method, base_url=base_url
+        )
+
+    async def _iter_paginated(
+        self, path: str, context: ProviderCallContext, *, page_limit: int
     ) -> AsyncIterator[builtins.list[dict[str, Any]]]:
-        next_url: str | None = self._page_sized(path)
-        pages = 0
-        async with httpx.AsyncClient(
-            timeout=self.config.timeout_seconds,
-            verify=self.config.verify_tls,
-            follow_redirects=False,
-        ) as client:
-            while next_url:
-                pages += 1
-                if pages > page_limit:
-                    raise self._error(
-                        ProviderErrorCode.PAGINATION_FAILED,
-                        "NetBox pagination limit exceeded",
-                        context.operation,
-                        safe_details={"page": pages},
-                    )
-                page = await self._request_json(next_url, context, client=client)
-                raw_results = page.get("results")
-                if not isinstance(raw_results, list):
-                    raise self._error(
-                        ProviderErrorCode.PAGINATION_FAILED,
-                        "NetBox pagination response is malformed",
-                        context.operation,
-                        safe_details={"page": pages},
-                    )
-                records: builtins.list[dict[str, Any]] = []
-                for index, item in enumerate(raw_results):
-                    if not isinstance(item, dict):
-                        raise self._error(
-                            ProviderErrorCode.PAGINATION_FAILED,
-                            "NetBox pagination result is not an object",
-                            context.operation,
-                            safe_details={"page": pages, "result_index": index},
-                        )
-                    records.append(cast(dict[str, Any], item))
-                yield records
-                next_raw = page.get("next")
-                if next_raw is not None and not isinstance(next_raw, str):
-                    raise self._error(
-                        ProviderErrorCode.PAGINATION_FAILED,
-                        "NetBox pagination next link is malformed",
-                        context.operation,
-                        safe_details={"page": pages},
-                    )
-                next_url = next_raw if isinstance(next_raw, str) and next_raw else None
+        async for records in self._http.iter_pages(
+            self._page_sized(path), context.operation, page_limit=page_limit
+        ):
+            yield records
 
     async def _paginated(
         self, path: str, context: ProviderCallContext, *, page_limit: int, result_limit: int | None
@@ -1336,12 +923,12 @@ class NetBoxInventoryProvider(InventoryProvider):
         Such a read is still bounded -- by ``page_limit``, which raises rather than
         returning a short answer that looks like the full one.
         """
-        items: builtins.list[dict[str, Any]] = []
-        async for records in self._iter_paginated(path, context, page_limit=page_limit):
-            items.extend(records)
-            if result_limit is not None and len(items) >= result_limit:
-                return items[:result_limit]
-        return items
+        return await self._http.paginated(
+            self._page_sized(path),
+            context.operation,
+            page_limit=page_limit,
+            result_limit=result_limit,
+        )
 
     @staticmethod
     def _assignment_record(item: Mapping[str, Any], object_type: str) -> Mapping[str, Any]:
@@ -1371,30 +958,15 @@ class NetBoxInventoryProvider(InventoryProvider):
     def _provider_url(self, item: Mapping[str, Any]) -> str | None:
         """The NetBox UI URL for one object, for an "Open in NetBox" link.
 
-        Preferred source is NetBox's own ``display_url``; older versions only
-        carry the API ``url``, whose ``/api`` prefix is dropped to reach the UI
-        page. Both are pinned to the configured origin, so a NetBox that echoes
-        someone else's host cannot turn the link into an off-site redirect.
+        Preferred source is NetBox's own ``display_url``; older versions only carry the
+        API ``url``, whose ``/api`` prefix is dropped to reach the UI page.
         """
-        for key in ("display_url", "url"):
-            candidate = _optional_str(item.get(key))
-            if not candidate:
-                continue
-            try:
-                parsed = urlparse(candidate)
-                same_origin = self._origin(parsed) == self._origin(urlparse(str(self.config.url)))
-            except ValueError:
-                # A port out of range or a broken IPv6 literal: no link rather than no read.
-                continue
-            if not same_origin:
-                continue
-            path = parsed.path.replace("/api/", "/", 1) if key == "url" else parsed.path
-            public = urlparse(str(self.config.public_url or self.config.url))
-            base = urlparse(str(self.config.url)).path.rstrip("/")
-            if base and path.startswith(base + "/"):
-                path = path[len(base) :]
-            return f"{public.scheme}://{public.netloc}{public.path.rstrip('/')}/{path.lstrip('/')}"
-        return None
+        return self._http.provider_url(
+            (
+                (_optional_str(item.get("display_url")), False),
+                (_optional_str(item.get("url")), True),
+            )
+        )
 
     def _error(
         self,
@@ -1405,14 +977,6 @@ class NetBoxInventoryProvider(InventoryProvider):
         retryable: bool = False,
         safe_details: dict[str, Any] | None = None,
     ) -> InventoryProviderError:
-        return InventoryProviderError(
-            ProviderErrorEnvelope(
-                provider_id=self.id,
-                provider_type=self.provider_type,
-                operation=operation,
-                code=code,
-                message=message,
-                retryable=retryable,
-                safe_details=safe_details or {},
-            )
+        return self._http.error(
+            code, message, operation, retryable=retryable, safe_details=safe_details
         )
