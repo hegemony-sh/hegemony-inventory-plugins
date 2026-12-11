@@ -44,8 +44,30 @@ _GIT_ENV = {
 }
 
 
+# Inherited from a caller such as a git hook, these point git at the caller's repository
+# whatever ``cwd`` says, and a fixture would commit there.
+_GIT_LOCATION_VARS = frozenset(
+    {
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_NAMESPACE",
+        "GIT_CEILING_DIRECTORIES",
+    }
+)
+
+
+def git_env() -> dict[str, str]:
+    """The caller's environment without repository overrides, plus the test identity."""
+    env = {k: v for k, v in os.environ.items() if k not in _GIT_LOCATION_VARS}
+    return {**env, **_GIT_ENV}
+
+
 def git(*args: str, cwd: Path) -> str:
-    env = {**os.environ, **_GIT_ENV}
+    env = git_env()
     result = subprocess.run(
         ["git", *args], cwd=cwd, env=env, capture_output=True, text=True, check=True
     )

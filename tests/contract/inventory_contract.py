@@ -127,6 +127,30 @@ class SyncResult:
     bindings: tuple[ProjectionBinding, ...] = ()
 
 
+def family_context(
+    provider: InventoryProvider,
+    operation: str,
+    object_type: str,
+    discovery: DiscoveryResult | None,
+    *,
+    since: str | None = None,
+) -> ProviderCallContext:
+    """A call context carrying the family's stored discovery, as the platform passes it."""
+    mapping = discovery.mappings.get(object_type) if discovery else None
+    query_schema: Mapping[str, Any] = {}
+    if discovery:
+        for spec in discovery.object_types:
+            if spec.id == object_type:
+                query_schema = spec.query_schema
+    return context(
+        provider,
+        operation,
+        object_mapping=mapping,
+        object_query_schema=query_schema,
+        since=since,
+    )
+
+
 async def read_family(
     provider: InventoryProvider,
     object_type: str,
@@ -135,18 +159,8 @@ async def read_family(
     since: str | None = None,
 ) -> list[ObjectDescriptor]:
     """``sync.py``'s family loop: stream the pages and check them as the platform does."""
-    mapping = discovery.mappings.get(object_type) if discovery else None
-    query_schema: Mapping[str, Any] = {}
-    if discovery:
-        for spec in discovery.object_types:
-            if spec.id == object_type:
-                query_schema = spec.query_schema
-    ctx = context(
-        provider,
-        f"auto_sync_objects:{object_type}",
-        object_mapping=mapping,
-        object_query_schema=query_schema,
-        since=since,
+    ctx = family_context(
+        provider, f"auto_sync_objects:{object_type}", object_type, discovery, since=since
     )
     seen: set[str] = set()
     objects: list[ObjectDescriptor] = []
@@ -491,9 +505,18 @@ class InventoryProviderContract:
         device_binding = next(b for b in bindings if b.target == "device")
         site_bindings = [b for b in bindings if b.target == "site"]
         provider = make_provider()
+        discovery = (
+            await platform_discover(provider, cached=True)
+            if Capability.DISCOVER in provider.capabilities
+            else None
+        )
         for external_id, want in expected.devices.items():
             obj = await provider.get_object(
-                device_binding.object_type, external_id, context=context(provider, "get_object")
+                device_binding.object_type,
+                external_id,
+                context=family_context(
+                    provider, "get_object", device_binding.object_type, discovery
+                ),
             )
             _, [device] = project(provider.id, [device_binding], {obj.object_type: [obj]})
             assert device.name == want.name
@@ -506,7 +529,7 @@ class InventoryProviderContract:
             obj = await provider.get_object(
                 binding.object_type,
                 external_id.removeprefix(binding.external_id_prefix),
-                context=context(provider, "get_object"),
+                context=family_context(provider, "get_object", binding.object_type, discovery),
             )
             [site], _ = project(provider.id, [binding], {obj.object_type: [obj]})
             assert site.external_id == external_id
@@ -529,15 +552,27 @@ class InventoryProviderContract:
         assert raised.value.envelope.code == ProviderErrorCode.NOT_FOUND
 
     async def test_get_object_matches_the_family_listing(self, make_provider, expected):
+        """``get_object`` returns what the family listing holds for that id, not a stub."""
+        synced = await platform_sync(make_provider)
         for object_type, external_ids in expected.objects.items():
+            listed = {o.external_id: o for o in synced.objects[object_type]}
             provider = make_provider()
             for external_id in sorted(external_ids):
                 obj = await provider.get_object(
-                    object_type, external_id, context=context(provider, "get_object")
+                    object_type,
+                    external_id,
+                    context=family_context(provider, "get_object", object_type, synced.discovery),
                 )
                 assert obj.object_type == object_type
                 assert obj.external_id == external_id
                 assert obj.provider_id == provider.id
+                want = listed[external_id]
+                where = f"{object_type}/{external_id}"
+                assert obj.name == want.name, where
+                assert obj.attributes == want.attributes, where
+                assert sorted(map(repr, obj.relationships)) == sorted(
+                    map(repr, want.relationships)
+                ), where
 
     async def test_resource_refs_match_the_listing(self, make_provider, expected):
         if await projection_bindings(make_provider()):
@@ -588,13 +623,26 @@ class InventoryProviderContract:
         if Capability.DELTA not in provider.capabilities:
             pytest.skip("provider does not declare DELTA")
         synced = await platform_sync(make_provider)
+        families = dict(synced.objects)
+        # Devices and sites a provider answers for itself are families too (the SDK adapts
+        # them through list_objects); a provider stamping only those is still checked.
+        supported = _object_types(provider.supported_resources)
+        for object_type in (ResourceType.DEVICE.value, ResourceType.SITE.value):
+            if object_type in supported and object_type not in families:
+                families[object_type] = await read_family(make_provider(), object_type)
         checked = 0
-        for object_type, objects in synced.objects.items():
-            markers = [str(o.source_version["marker"]) for o in objects if o.source_version]
-            if not markers or len(markers) != len(objects):
+        for object_type, objects in families.items():
+            # The SDK lets a descriptor go without a marker; the boundary is checked on
+            # the ones that carry one.
+            marked = {
+                o.external_id: str(o.source_version["marker"])
+                for o in objects
+                if "marker" in (o.source_version or {})
+            }
+            if not marked:
                 continue
-            newest = max(markers)
-            at_newest = {o.external_id for o in objects if o.source_version["marker"] == newest}
+            newest = max(marked.values())
+            at_newest = {eid for eid, marker in marked.items() if marker == newest}
             delta = await read_family(
                 make_provider(), object_type, discovery=synced.discovery, since=newest
             )
@@ -602,7 +650,7 @@ class InventoryProviderContract:
             assert at_newest <= got, f"{object_type}: a record at the marker was skipped"
             assert got <= {o.external_id for o in objects}, object_type
             checked += 1
-        assert checked, "a DELTA provider stamped no family completely with markers"
+        assert checked, "a DELTA provider stamped no descriptor with a marker"
 
     # -- Helpers --
 
