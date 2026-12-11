@@ -1,0 +1,56 @@
+# SPDX-FileCopyrightText: 2026 Rexonix s.r.o.
+# SPDX-FileContributor: Jakub Trávník <jakub.travnik@gmail.com>
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""Shared setup for the tests that need a live NetBox.
+
+``scripts/run_netbox_integration.py`` starts one and sets ``NETBOX_URL`` and
+``NETBOX_TOKEN``; without them every test here is skipped, so a plain ``pytest``
+stays offline.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from hegemony_inventory_netbox import NetBoxInventoryProvider
+from hegemony_inventory_sdk import InventoryLimits
+from tests.integration import netbox_seed
+from tests.inventory_fakes import FakePlatformServices
+
+TOKEN_REF = "{{ secret('vault://inventory/netbox/token') }}"
+
+
+def pytest_collection_modifyitems(config, items):
+    if netbox_seed.URL and netbox_seed.TOKEN:
+        return
+    skip = pytest.mark.skip(
+        reason="needs NETBOX_URL and NETBOX_TOKEN; see run_netbox_integration.py"
+    )
+    for item in items:
+        if "integration" in item.keywords:
+            item.add_marker(skip)
+
+
+def netbox_provider(
+    provider_id: str,
+    *,
+    token: str | None = None,
+    max_provider_pages: int = 100,
+    **config,
+) -> NetBoxInventoryProvider:
+    return NetBoxInventoryProvider(
+        provider_id=provider_id,
+        config={"url": netbox_seed.URL, "token_ref": TOKEN_REF, **config},
+        services=FakePlatformServices(
+            token=netbox_seed.TOKEN if token is None else token,
+            provider_id=provider_id,
+            provider_type="netbox",
+            limits=InventoryLimits(
+                max_provider_pages=max_provider_pages,
+                max_run_targets=100_000,
+                max_preview_devices=500,
+            ),
+        ),
+    )

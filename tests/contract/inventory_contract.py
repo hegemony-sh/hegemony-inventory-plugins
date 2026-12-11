@@ -33,6 +33,8 @@ A subclass provides these fixtures:
   a missing path), for the failure flows; return ``None`` to skip them
 - ``secret_values`` (optional): strings that must never appear in anything the
   provider returns, such as the token it authenticates with
+- ``delta_exact`` (optional): ``True`` when ``make_provider`` reads deltas with no
+  grace window, so a delta read must also leave out records older than ``since``
 
 Tests that only make sense for one provider stay in that provider's module.
 """
@@ -368,6 +370,12 @@ class InventoryProviderContract:
     def secret_values(self) -> tuple[str, ...]:
         return ()
 
+    @pytest.fixture
+    def delta_exact(self) -> bool:
+        # A grace window re-reads records just before ``since`` on purpose, so by default
+        # only the boundary and the upper bound are checked.
+        return False
+
     # -- Connection test --
 
     async def test_connection_succeeds(self, make_provider):
@@ -393,14 +401,21 @@ class InventoryProviderContract:
     async def test_read_failure_is_a_provider_error(self, broken_provider, secret_values):
         if broken_provider is None:
             pytest.skip("this provider declares no broken configuration")
+        # list_objects reaches the source for every provider: the SDK adapts it onto
+        # query_devices for one that answers for devices itself, and a projecting one
+        # (NetBox) serves the family directly, where query_devices would refuse
+        # without a request and the wrong credential would never be tried.
+        operation = "auto_sync_objects:device"
         with pytest.raises(InventoryProviderError) as raised:
-            await broken_provider.query_devices(
-                "", context=context(broken_provider, "auto_sync_devices")
+            await broken_provider.list_objects(
+                ResourceType.DEVICE.value, limit=1, context=context(broken_provider, operation)
             )
         envelope = raised.value.envelope
+        # not_supported() is MALFORMED_QUERY: a refusal made without asking the source.
+        assert envelope.code != ProviderErrorCode.MALFORMED_QUERY, envelope.message
         assert envelope.provider_id == broken_provider.id
         assert envelope.provider_type == broken_provider.provider_type
-        assert envelope.operation == "auto_sync_devices"
+        assert envelope.operation == operation
         self._assert_no_secret(envelope.to_dict(), secret_values)
         self._assert_no_secret(str(raised.value), secret_values)
 
@@ -617,8 +632,14 @@ class InventoryProviderContract:
 
     # -- Delta reads --
 
-    async def test_delta_read_returns_records_at_or_after_the_marker(self, make_provider):
-        """A DELTA provider stamps markers, and honours ``since`` at the boundary."""
+    async def test_delta_read_returns_records_at_or_after_the_marker(
+        self, make_provider, delta_exact
+    ):
+        """A DELTA provider stamps markers, and honours ``since`` at the boundary.
+
+        With ``delta_exact`` it must also leave out what is older: a provider that ignores
+        ``since`` and returns the whole family fails here, not only in a large test.
+        """
         provider = make_provider()
         if Capability.DELTA not in provider.capabilities:
             pytest.skip("provider does not declare DELTA")
@@ -649,6 +670,9 @@ class InventoryProviderContract:
             got = {o.external_id for o in delta}
             assert at_newest <= got, f"{object_type}: a record at the marker was skipped"
             assert got <= {o.external_id for o in objects}, object_type
+            if delta_exact:
+                older = {eid for eid, marker in marked.items() if marker < newest}
+                assert not got & older, f"{object_type}: records before the marker came back"
             checked += 1
         assert checked, "a DELTA provider stamped no descriptor with a marker"
 
