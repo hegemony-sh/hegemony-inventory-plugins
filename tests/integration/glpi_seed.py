@@ -36,11 +36,12 @@ def client() -> Iterator[httpx.Client]:
         api.headers["Session-Token"] = opened.json()["session_token"]
         try:
             yield api
-        finally:
-            # Best effort: GLPI expires a session on its own, and a failure to close
-            # must not replace the error that ended the block.
+        except BaseException:
+            # A failure to close must not replace the error that ended the block.
             with suppress(httpx.HTTPError):
                 api.get("killSession")
+            raise
+        api.get("killSession").raise_for_status()
 
 
 def create(api: httpx.Client, itemtype: str, payload: Mapping[str, Any]) -> str:
