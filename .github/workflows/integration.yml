@@ -100,7 +100,7 @@ jobs:
           --health-timeout 5s
           --health-retries 20
         ports:
-          - 5432/tcp
+          - 5432:5432
       redis:
         image: redis:7
         options: >-
@@ -109,13 +109,15 @@ jobs:
           --health-timeout 5s
           --health-retries 20
         ports:
-          - 6379/tcp
+          - 6379:6379
     env:
       UV_PYTHON: "3.14"
       DB_HOST: localhost
-      DB_PORT: ${{ job.services.postgres.ports['5432'] }}
+      # Fixed host ports: job-level env cannot read job.services, and a hosted
+      # runner has nothing else on them.
+      DB_PORT: "5432"
       REDIS_HOST: localhost
-      REDIS_PORT: ${{ job.services.redis.ports['6379'] }}
+      REDIS_PORT: "6379"
       # Seeding is the slow part (NetBox writes a change record per object): a pull
       # request seeds 500 devices, `main` and the nightly run the full 2,000.
       NETBOX_LARGE_DEVICES: ${{ github.event_name == 'pull_request' && '500' || '2000' }}
