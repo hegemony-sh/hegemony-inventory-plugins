@@ -49,7 +49,7 @@ def _provider(config: dict[str, Any] | None = None) -> NautobotInventoryProvider
         provider_id="nautobot:primary",
         config={"url": URL, "token_ref": TOKEN_REF, **(config or {})},
         services=FakePlatformServices(
-            token="0123456789abcdef", provider_id="nautobot:primary", provider_type="nautobot"
+            token="nautobot-token", provider_id="nautobot:primary", provider_type="nautobot"
         ),
     )
 
@@ -179,7 +179,7 @@ async def test_list_reads_at_depth_one_in_a_stable_order(nautobot):
     assert query["depth"] == ["1"]
     assert query["limit"] == ["50"]
     assert query["sort"] == ["created", "id"]
-    assert nautobot.requests[0].headers["Authorization"] == "Token 0123456789abcdef"
+    assert nautobot.requests[0].headers["Authorization"] == "Token nautobot-token"
     assert obj.object_type == "nautobot.device"
     assert obj.external_id == DEVICE_ID
     assert obj.attributes["status"] == "Active"
