@@ -1,0 +1,938 @@
+{
+  "exports": {
+    "ACCESS_CONFIG_JSON_SCHEMA": {
+      "keys": [
+        "$defs",
+        "additionalProperties",
+        "description",
+        "properties",
+        "title",
+        "type"
+      ],
+      "kind": "mapping"
+    },
+    "AccessConfig": {
+      "kind": "alias",
+      "value": "dict[str, typing.Any]"
+    },
+    "AccessConfigModel": {
+      "fields": {
+        "enable": {
+          "required": false
+        },
+        "jump_host": {
+          "required": false
+        },
+        "ssh": {
+          "required": false
+        }
+      },
+      "kind": "pydantic"
+    },
+    "Capability": {
+      "kind": "enum",
+      "members": {
+        "DELTA": "delta",
+        "DISCOVER": "discover",
+        "QUERY": "query",
+        "READ": "read",
+        "WEBHOOK": "webhook",
+        "WRITE": "write"
+      }
+    },
+    "ChangeEvent": {
+      "fields": {
+        "change_type": {
+          "required": true,
+          "type": "str"
+        },
+        "external_id": {
+          "required": true,
+          "type": "str"
+        },
+        "occurred_at": {
+          "required": false,
+          "type": "datetime | None"
+        },
+        "payload": {
+          "required": false,
+          "type": "dict[str, Any]"
+        },
+        "provider_id": {
+          "required": true,
+          "type": "str"
+        },
+        "raw_event_id": {
+          "required": false,
+          "type": "str | None"
+        },
+        "resource_type": {
+          "required": true,
+          "type": "ResourceType"
+        }
+      },
+      "kind": "dataclass",
+      "methods": {}
+    },
+    "DEFAULT_DEVICE_MGMT_PORT": {
+      "kind": "constant",
+      "value": 22
+    },
+    "DEFAULT_DEVICE_PLATFORM": {
+      "kind": "constant",
+      "value": "ios-xe"
+    },
+    "DeviceDescriptor": {
+      "fields": {
+        "access_config": {
+          "required": false,
+          "type": "AccessConfig"
+        },
+        "attributes": {
+          "required": false,
+          "type": "dict[str, Any]"
+        },
+        "descriptive": {
+          "required": false,
+          "type": "dict[str, Any]"
+        },
+        "display_name": {
+          "required": false,
+          "type": "str | None"
+        },
+        "external_id": {
+          "required": true,
+          "type": "str | None"
+        },
+        "hostname": {
+          "required": false,
+          "type": "str | None"
+        },
+        "maintenance_state": {
+          "required": false,
+          "type": "MaintenanceState | None"
+        },
+        "mgmt_host": {
+          "required": true,
+          "type": "str"
+        },
+        "mgmt_port": {
+          "required": false,
+          "type": "int | None"
+        },
+        "name": {
+          "required": true,
+          "type": "str"
+        },
+        "native_tags": {
+          "required": false,
+          "type": "tuple[str, ...]"
+        },
+        "platform": {
+          "required": false,
+          "type": "str | None"
+        },
+        "provider_id": {
+          "required": true,
+          "type": "str"
+        },
+        "role": {
+          "required": false,
+          "type": "str | None"
+        },
+        "site": {
+          "required": false,
+          "type": "SiteRef | None"
+        },
+        "source_version": {
+          "required": false,
+          "type": "dict[str, Any]"
+        },
+        "tags": {
+          "required": false,
+          "type": "dict[str, str]"
+        }
+      },
+      "kind": "dataclass",
+      "methods": {}
+    },
+    "DiscoveryResult": {
+      "fields": {
+        "bindings": {
+          "required": false,
+          "type": "tuple[ProjectionBinding, ...]"
+        },
+        "mappings": {
+          "required": false,
+          "type": "Mapping[str, ObjectFieldMapping]"
+        },
+        "object_types": {
+          "required": false,
+          "type": "tuple[ObjectTypeSpec, ...]"
+        },
+        "source_version": {
+          "required": false,
+          "type": "str | None"
+        },
+        "warnings": {
+          "required": false,
+          "type": "tuple[str, ...]"
+        }
+      },
+      "kind": "dataclass",
+      "methods": {}
+    },
+    "GitFetcher": {
+      "attributes": [],
+      "kind": "protocol",
+      "methods": {
+        "get_workdir": "(self, *, git_repo_id: 'str', branch: 'str | None', operation: 'str') -> 'GitWorkdir'"
+      },
+      "runtime_checkable": true
+    },
+    "GitWorkdir": {
+      "fields": {
+        "head_sha": {
+          "required": true,
+          "type": "str"
+        },
+        "path": {
+          "required": true,
+          "type": "str"
+        }
+      },
+      "kind": "dataclass",
+      "methods": {}
+    },
+    "InventoryLimits": {
+      "fields": {
+        "max_git_file_bytes": {
+          "required": false,
+          "type": "int"
+        },
+        "max_git_files": {
+          "required": false,
+          "type": "int"
+        },
+        "max_preview_devices": {
+          "required": true,
+          "type": "int"
+        },
+        "max_provider_pages": {
+          "required": true,
+          "type": "int"
+        },
+        "max_run_targets": {
+          "required": true,
+          "type": "int"
+        }
+      },
+      "kind": "dataclass",
+      "methods": {}
+    },
+    "InventoryPluginRegistry": {
+      "attributes": [
+        "api_version"
+      ],
+      "kind": "protocol",
+      "methods": {
+        "register_object_type": "(self, spec: 'ObjectTypeSpec') -> 'None'",
+        "register_provider_type": "(self, *, provider_type: 'str', display_name: 'str', description: 'str', capabilities: 'list[str]', supported_resources: 'list[str]', factory: 'ProviderFactory', config_model: 'type[BaseModel] | None' = None, config_schema: 'dict[str, Any] | None' = None, default_config: 'dict[str, Any] | None' = None) -> 'None'"
+      },
+      "runtime_checkable": true
+    },
+    "InventoryProvider": {
+      "abstract_methods": [
+        "get",
+        "list",
+        "list_sites",
+        "query_devices",
+        "test_connection"
+      ],
+      "attributes": [
+        "capabilities",
+        "config_schema",
+        "id",
+        "provider_type",
+        "supported_resources"
+      ],
+      "bases": [
+        "ABC"
+      ],
+      "kind": "class",
+      "methods": {
+        "configured_projection_bindings": "(self, object_types: 'Iterable[str]') -> 'tuple[ProjectionBinding, ...] | None'",
+        "discover": "(self, *, context: 'ProviderCallContext') -> 'DiscoveryResult'",
+        "get": "(self, resource_type: 'ResourceType', external_id: 'str', *, context: 'ProviderCallContext') -> 'DeviceDescriptor | SiteRef | ResourceRef'",
+        "get_object": "(self, object_type: 'str', external_id: 'str', *, context: 'ProviderCallContext') -> 'ObjectDescriptor'",
+        "iter_object_pages": "(self, object_type: 'str', query: 'Mapping[str, Any] | None' = None, *, context: 'ProviderCallContext') -> 'AsyncIterator[builtins.list[ObjectDescriptor]]'",
+        "list": "(self, resource_type: 'ResourceType', query: 'Mapping[str, Any] | None' = None, *, limit: 'int | None' = None, cursor: 'str | None' = None, context: 'ProviderCallContext') -> 'builtins.list[ResourceRef]'",
+        "list_objects": "(self, object_type: 'str', query: 'Mapping[str, Any] | None' = None, *, limit: 'int | None' = None, cursor: 'str | None' = None, context: 'ProviderCallContext') -> 'builtins.list[ObjectDescriptor]'",
+        "list_sites": "(self, *, limit: 'int | None' = None, context: 'ProviderCallContext') -> 'builtins.list[SiteRef]'",
+        "parse_webhook": "(self, headers: 'Mapping[str, str]', body: 'bytes') -> 'builtins.list[ChangeEvent]'",
+        "query_devices": "(self, expr: 'str', *, limit: 'int | None' = None, context: 'ProviderCallContext') -> 'builtins.list[DeviceDescriptor]'",
+        "test_connection": "(self, *, context: 'ProviderCallContext') -> 'ProviderTestResult'",
+        "update": "(self, resource_type: 'ResourceType', external_id: 'str', patch: 'Mapping[str, Any]', *, context: 'ProviderCallContext') -> 'None'"
+      }
+    },
+    "InventoryProviderError": {
+      "bases": [
+        "Exception"
+      ],
+      "kind": "class",
+      "methods": {
+        "__init__": "(self, envelope: 'ProviderErrorEnvelope')",
+        "from_exception": "(cls, *, provider_id: 'str', provider_type: 'str', operation: 'str', code: 'ProviderErrorCode', message: 'str', exc: 'BaseException | None' = None, retryable: 'bool' = False, resource_type: 'str | None' = None, safe_details: 'dict[str, Any] | None' = None) -> 'InventoryProviderError'"
+      }
+    },
+    "MaintenanceState": {
+      "kind": "enum",
+      "members": {
+        "ACTIVE": "active",
+        "DISABLED": "disabled",
+        "MAINTENANCE": "maintenance"
+      }
+    },
+    "OBJECT_TYPE_ID_MAX_LENGTH": {
+      "kind": "constant",
+      "value": 100
+    },
+    "OBJECT_TYPE_ID_PATTERN": {
+      "kind": "pattern",
+      "value": "^[a-z0-9][a-z0-9_.-]{0,99}$"
+    },
+    "ObjectDescriptor": {
+      "fields": {
+        "access_config": {
+          "required": false,
+          "type": "AccessConfig"
+        },
+        "attributes": {
+          "required": false,
+          "type": "dict[str, Any]"
+        },
+        "descriptive": {
+          "required": false,
+          "type": "dict[str, Any]"
+        },
+        "display_name": {
+          "required": false,
+          "type": "str | None"
+        },
+        "external_id": {
+          "required": true,
+          "type": "str | None"
+        },
+        "name": {
+          "required": true,
+          "type": "str"
+        },
+        "object_type": {
+          "required": true,
+          "type": "str"
+        },
+        "provider_id": {
+          "required": true,
+          "type": "str"
+        },
+        "relationships": {
+          "required": false,
+          "type": "tuple[ObjectRelationship, ...]"
+        },
+        "source_version": {
+          "required": false,
+          "type": "dict[str, Any]"
+        }
+      },
+      "kind": "dataclass",
+      "methods": {}
+    },
+    "ObjectFieldMapping": {
+      "fields": {
+        "display_name_field": {
+          "required": false,
+          "type": "str | None"
+        },
+        "field_map": {
+          "required": false,
+          "type": "Mapping[str, str]"
+        },
+        "identity": {
+          "required": true,
+          "type": "str"
+        },
+        "name_field": {
+          "required": true,
+          "type": "str"
+        },
+        "object_type": {
+          "required": true,
+          "type": "str"
+        },
+        "relationships": {
+          "required": false,
+          "type": "tuple[RelationshipMapping, ...]"
+        },
+        "source": {
+          "required": false,
+          "type": "Mapping[str, str]"
+        }
+      },
+      "kind": "dataclass",
+      "methods": {}
+    },
+    "ObjectRelationship": {
+      "fields": {
+        "rel": {
+          "required": true,
+          "type": "str"
+        },
+        "target_external_id": {
+          "required": true,
+          "type": "str"
+        },
+        "target_object_type": {
+          "required": true,
+          "type": "str"
+        }
+      },
+      "kind": "dataclass",
+      "methods": {}
+    },
+    "ObjectTypeRelationshipSpec": {
+      "fields": {
+        "label": {
+          "required": false,
+          "type": "str | None"
+        },
+        "many": {
+          "required": false,
+          "type": "bool"
+        },
+        "rel": {
+          "required": true,
+          "type": "str"
+        },
+        "target_object_type": {
+          "required": true,
+          "type": "str"
+        }
+      },
+      "kind": "dataclass",
+      "methods": {}
+    },
+    "ObjectTypeSpec": {
+      "fields": {
+        "description": {
+          "required": false,
+          "type": "str | None"
+        },
+        "display_name": {
+          "required": true,
+          "type": "str"
+        },
+        "field_schema": {
+          "required": false,
+          "type": "Mapping[str, Any]"
+        },
+        "group": {
+          "required": false,
+          "type": "str | None"
+        },
+        "id": {
+          "required": true,
+          "type": "str"
+        },
+        "identity_keys": {
+          "required": false,
+          "type": "tuple[str, ...]"
+        },
+        "plural": {
+          "required": false,
+          "type": "str | None"
+        },
+        "query_schema": {
+          "required": false,
+          "type": "Mapping[str, Any]"
+        },
+        "relationships": {
+          "required": false,
+          "type": "tuple[ObjectTypeRelationshipSpec, ...]"
+        },
+        "ui": {
+          "required": false,
+          "type": "ObjectTypeUIHints"
+        }
+      },
+      "kind": "dataclass",
+      "methods": {
+        "from_model": "(cls, *, id: 'str', display_name: 'str', model: 'Any', plural: 'str | None' = None, description: 'str | None' = None, group: 'str | None' = None, query_schema: 'Mapping[str, Any] | None' = None, identity_keys: 'Sequence[str]' = (), relationships: 'Sequence[ObjectTypeRelationshipSpec]' = (), ui: 'ObjectTypeUIHints | None' = None) -> 'ObjectTypeSpec'"
+      }
+    },
+    "ObjectTypeUIHints": {
+      "fields": {
+        "columns": {
+          "required": false,
+          "type": "tuple[str, ...]"
+        },
+        "custom_component": {
+          "required": false,
+          "type": "str | None"
+        },
+        "default_sort": {
+          "required": false,
+          "type": "str | None"
+        },
+        "detail_layout": {
+          "required": false,
+          "type": "tuple[str, ...]"
+        },
+        "icon": {
+          "required": false,
+          "type": "str | None"
+        },
+        "search_fields": {
+          "required": false,
+          "type": "tuple[str, ...]"
+        }
+      },
+      "kind": "dataclass",
+      "methods": {}
+    },
+    "PlatformServices": {
+      "attributes": [
+        "git",
+        "limits"
+      ],
+      "kind": "protocol",
+      "methods": {
+        "resolve_secret_ref": "(self, ref: 'SecretRef | None', *, operation: 'str') -> 'str | None'",
+        "validate_access_config": "(self, access_config: 'Mapping[str, Any] | None', *, operation: 'str', allow_raw_literals: 'bool' = False) -> 'dict[str, Any]'",
+        "validate_url": "(self, url: 'str', *, operation: 'str') -> 'str'"
+      },
+      "runtime_checkable": true
+    },
+    "ProjectionBinding": {
+      "fields": {
+        "access_flags": {
+          "required": false,
+          "type": "Mapping[str, str]"
+        },
+        "default_access_config": {
+          "required": false,
+          "type": "Mapping[str, Any]"
+        },
+        "default_mgmt_port": {
+          "required": false,
+          "type": "int | None"
+        },
+        "descriptive": {
+          "required": false,
+          "type": "Mapping[str, str]"
+        },
+        "device_hostname": {
+          "required": false,
+          "type": "str | None"
+        },
+        "display_name": {
+          "required": false,
+          "type": "str | None"
+        },
+        "external_id_prefix": {
+          "required": false,
+          "type": "str"
+        },
+        "hostname": {
+          "required": false,
+          "type": "str | None"
+        },
+        "hostname_fallbacks": {
+          "required": false,
+          "type": "tuple[str, ...]"
+        },
+        "location": {
+          "required": false,
+          "type": "str | None"
+        },
+        "maintenance_state": {
+          "required": false,
+          "type": "str | None"
+        },
+        "maintenance_state_map": {
+          "required": false,
+          "type": "Mapping[str, str]"
+        },
+        "mgmt_port": {
+          "required": false,
+          "type": "str | None"
+        },
+        "name": {
+          "required": false,
+          "type": "str | None"
+        },
+        "native_tags": {
+          "required": false,
+          "type": "str | None"
+        },
+        "object_type": {
+          "required": true,
+          "type": "str"
+        },
+        "parent_edge": {
+          "required": false,
+          "type": "str | None"
+        },
+        "platform": {
+          "required": false,
+          "type": "str | None"
+        },
+        "secret_refs": {
+          "required": false,
+          "type": "Mapping[str, str]"
+        },
+        "serial": {
+          "required": false,
+          "type": "str | None"
+        },
+        "site_edge": {
+          "required": false,
+          "type": "str | None"
+        },
+        "tag_list": {
+          "required": false,
+          "type": "str | None"
+        },
+        "tag_prefix": {
+          "required": false,
+          "type": "str"
+        },
+        "tags": {
+          "required": false,
+          "type": "Mapping[str, str]"
+        },
+        "target": {
+          "required": true,
+          "type": "Literal['device', 'site']"
+        },
+        "transforms": {
+          "required": false,
+          "type": "Mapping[str, Sequence[str]]"
+        }
+      },
+      "kind": "dataclass",
+      "methods": {}
+    },
+    "ProviderCallContext": {
+      "fields": {
+        "config_version": {
+          "required": false,
+          "type": "int | None"
+        },
+        "object_mapping": {
+          "required": false,
+          "type": "ObjectFieldMapping | None"
+        },
+        "object_query_schema": {
+          "required": false,
+          "type": "Mapping[str, Any]"
+        },
+        "operation": {
+          "required": true,
+          "type": "str"
+        },
+        "provider_id": {
+          "required": true,
+          "type": "str"
+        },
+        "query_hash": {
+          "required": false,
+          "type": "str | None"
+        },
+        "run_id": {
+          "required": false,
+          "type": "UUID | None"
+        },
+        "selector_index": {
+          "required": false,
+          "type": "int | None"
+        },
+        "since": {
+          "required": false,
+          "type": "str | None"
+        },
+        "source_version": {
+          "required": false,
+          "type": "dict[str, Any]"
+        },
+        "step_id": {
+          "required": false,
+          "type": "str | None"
+        }
+      },
+      "kind": "dataclass",
+      "methods": {}
+    },
+    "ProviderErrorCode": {
+      "kind": "enum",
+      "members": {
+        "AUTH_FAILED": "auth_failed",
+        "MALFORMED_QUERY": "malformed_query",
+        "NOT_FOUND": "not_found",
+        "PAGINATION_FAILED": "pagination_failed",
+        "SCHEMA_VALIDATION_FAILED": "schema_validation_failed",
+        "TIMEOUT": "timeout",
+        "TLS_FAILED": "tls_failed",
+        "UNAVAILABLE": "unavailable"
+      }
+    },
+    "ProviderErrorEnvelope": {
+      "fields": {
+        "cause_chain": {
+          "required": false,
+          "type": "list[str]"
+        },
+        "code": {
+          "required": true,
+          "type": "ProviderErrorCode"
+        },
+        "message": {
+          "required": true,
+          "type": "str"
+        },
+        "operation": {
+          "required": true,
+          "type": "str"
+        },
+        "provider_id": {
+          "required": true,
+          "type": "str"
+        },
+        "provider_type": {
+          "required": true,
+          "type": "str"
+        },
+        "resource_type": {
+          "required": false,
+          "type": "str | None"
+        },
+        "retryable": {
+          "required": false,
+          "type": "bool"
+        },
+        "safe_details": {
+          "required": false,
+          "type": "dict[str, Any]"
+        }
+      },
+      "kind": "dataclass",
+      "methods": {
+        "to_dict": "(self) -> 'dict[str, Any]'"
+      }
+    },
+    "ProviderFactory": {
+      "kind": "alias",
+      "value": "collections.abc.Callable[..., hegemony_inventory_sdk.provider.InventoryProvider]"
+    },
+    "ProviderTestResult": {
+      "fields": {
+        "error": {
+          "required": false,
+          "type": "dict[str, Any] | None"
+        },
+        "latency_ms": {
+          "required": false,
+          "type": "int | None"
+        },
+        "message": {
+          "required": false,
+          "type": "str | None"
+        },
+        "ok": {
+          "required": true,
+          "type": "bool"
+        },
+        "provider_id": {
+          "required": true,
+          "type": "str"
+        },
+        "provider_type": {
+          "required": true,
+          "type": "str"
+        },
+        "safe_details": {
+          "required": false,
+          "type": "dict[str, Any]"
+        }
+      },
+      "kind": "dataclass",
+      "methods": {}
+    },
+    "RelationshipMapping": {
+      "fields": {
+        "rel": {
+          "required": true,
+          "type": "str"
+        },
+        "source": {
+          "required": true,
+          "type": "str"
+        },
+        "target_object_type": {
+          "required": true,
+          "type": "str"
+        }
+      },
+      "kind": "dataclass",
+      "methods": {}
+    },
+    "ResourceRef": {
+      "fields": {
+        "descriptive": {
+          "required": false,
+          "type": "dict[str, Any]"
+        },
+        "display_name": {
+          "required": true,
+          "type": "str"
+        },
+        "external_id": {
+          "required": true,
+          "type": "str"
+        },
+        "provider_id": {
+          "required": true,
+          "type": "str"
+        },
+        "resource_type": {
+          "required": true,
+          "type": "ResourceType"
+        }
+      },
+      "kind": "dataclass",
+      "methods": {}
+    },
+    "ResourceType": {
+      "kind": "enum",
+      "members": {
+        "CONTACT": "contact",
+        "DEVICE": "device",
+        "IP_ADDRESS": "ip_address",
+        "IP_PREFIX": "ip_prefix",
+        "SITE": "site",
+        "VLAN": "vlan"
+      }
+    },
+    "SDK_ABI_VERSION": {
+      "kind": "constant",
+      "value": 1
+    },
+    "SecretRef": {
+      "bases": [
+        "object"
+      ],
+      "kind": "class",
+      "methods": {}
+    },
+    "SecretResolver": {
+      "attributes": [],
+      "kind": "protocol",
+      "methods": {},
+      "runtime_checkable": true
+    },
+    "SiteRef": {
+      "fields": {
+        "descriptive": {
+          "required": false,
+          "type": "dict[str, Any]"
+        },
+        "external_id": {
+          "required": true,
+          "type": "str"
+        },
+        "location": {
+          "required": false,
+          "type": "str | None"
+        },
+        "name": {
+          "required": true,
+          "type": "str"
+        },
+        "parent_external_id": {
+          "required": false,
+          "type": "str | None"
+        },
+        "provider_id": {
+          "required": true,
+          "type": "str"
+        },
+        "tags": {
+          "required": false,
+          "type": "dict[str, str]"
+        }
+      },
+      "kind": "dataclass",
+      "methods": {}
+    },
+    "TRANSFORMABLE_FIELDS": {
+      "kind": "constant",
+      "value": [
+        "device_hostname",
+        "display_name",
+        "hostname",
+        "location",
+        "maintenance_state",
+        "mgmt_port",
+        "name",
+        "platform",
+        "serial"
+      ]
+    },
+    "TRANSFORMS": {
+      "keys": [
+        "first",
+        "host",
+        "lower",
+        "strip",
+        "upper"
+      ],
+      "kind": "mapping"
+    },
+    "apply_transforms": {
+      "kind": "function",
+      "signature": "(value: 'Any', names: 'Sequence[str]') -> 'Any'"
+    },
+    "device_to_object_descriptor": {
+      "kind": "function",
+      "signature": "(device: 'DeviceDescriptor') -> 'ObjectDescriptor'"
+    },
+    "extract_path": {
+      "kind": "function",
+      "signature": "(record: 'Mapping[str, Any]', path: 'str') -> 'Any'"
+    },
+    "map_record": {
+      "kind": "function",
+      "signature": "(record: 'Mapping[str, Any]', mapping: 'ObjectFieldMapping', *, provider_id: 'str') -> 'ObjectDescriptor'"
+    },
+    "map_records": {
+      "kind": "function",
+      "signature": "(records: 'Iterable[Mapping[str, Any]]', mapping: 'ObjectFieldMapping', *, provider_id: 'str') -> 'list[ObjectDescriptor]'"
+    },
+    "normalize_transforms": {
+      "kind": "function",
+      "signature": "(value: 'Mapping[str, Sequence[str]]', *, where: 'str') -> 'dict[str, tuple[str, ...]]'"
+    },
+    "not_supported": {
+      "kind": "function",
+      "signature": "(provider_id: 'str', provider_type: 'str', operation: 'str') -> 'InventoryProviderError'"
+    },
+    "site_to_object_descriptor": {
+      "kind": "function",
+      "signature": "(site: 'SiteRef') -> 'ObjectDescriptor'"
+    },
+    "validate_object_type_id": {
+      "kind": "function",
+      "signature": "(value: 'str', *, field_name: 'str' = 'object type id') -> 'str'"
+    }
+  },
+  "sdk_abi_version": 1
+}

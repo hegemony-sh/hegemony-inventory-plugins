@@ -18,6 +18,7 @@ dev = [
     "pre-commit>=3.8.0",
     "pytest>=9.0.3",
     "pytest-asyncio>=0.23.0",
+    "pytest-cov>=7.0.0",
     "pyyaml>=6.0.0",
     "reuse>=6.2.0",
     "ruff>=0.14.13",
@@ -74,6 +75,18 @@ indent-style = "space"
 asyncio_mode = "auto"
 testpaths = ["tests"]
 pythonpath = ["."]
+
+# Coverage of the shipped code (the SDK and the providers), branches included.
+# `task test:coverage` and CI fail below `fail_under`. Raise it when coverage
+# rises; lowering it needs a reason in the pull request.
+[tool.coverage.run]
+branch = true
+source = ["packages", "plugins"]
+
+[tool.coverage.report]
+fail_under = 89
+show_missing = true
+skip_covered = true
 
 [tool.ty.environment]
 python-version = "3.11"
