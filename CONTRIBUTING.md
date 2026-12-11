@@ -61,7 +61,7 @@ uv run ruff format --check packages plugins tests scripts fuzz
 uv run reuse lint
 uv run ty check
 uv run python scripts/generate_catalogue.py --check
-uv run pytest
+uv run pytest -v --tb=short --cov --cov-report=term
 uv run python scripts/build_wheels.py
 uv run python scripts/smoke_install_wheels.py
 ```
@@ -70,6 +70,30 @@ A new file carries an SPDX copyright and licence header, copied from an existing
 file, so that `reuse lint` passes; see [LICENSING.md](LICENSING.md). Test fixtures
 use example hosts (`netbox.example`, `192.0.2.0/24`, RFC 1918 addresses) and
 synthetic tokens, never real hosts, addresses or credentials.
+
+### Coverage
+
+`task test:coverage` (the CI command above) measures line and branch coverage of
+`packages/` and `plugins/` and fails below `fail_under` in `pyproject.toml`.
+When a change raises coverage, raise the floor with it; a pull request that
+lowers the floor says why.
+
+### The SDK's public surface
+
+`tests/test_sdk_contract.py` compares everything `hegemony_inventory_sdk`
+exports (names, signatures, dataclass fields, enum values) with
+`tests/fixtures/sdk_public_surface.json`, and fails when they differ. If the
+change is intended, rewrite the snapshot and commit it with the change:
+
+```bash
+uv run python -m tests.sdk_surface --write
+```
+
+The snapshot's diff is what a reviewer reads. A removed or changed entry breaks
+providers built against the released SDK: release it as a breaking change
+(`feat!`), and bump `SDK_ABI_VERSION` when it changes what a plugin's
+`register` receives or calls. The same file also loads every shipped plugin
+through its entry point and checks what it registers.
 
 A first-party file with an SPDX header names Rexonix s.r.o. as the copyright
 holder and Jakub Trávník as the author, in the file's own comment syntax:
