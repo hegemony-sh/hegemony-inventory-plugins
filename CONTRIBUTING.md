@@ -110,6 +110,30 @@ holder and Jakub Trávník as the author, in the file's own comment syntax:
 <!-- REUSE-IgnoreEnd -->
 
 
+### Testing a provider
+
+Every provider runs the shared contract in
+[`tests/contract/inventory_contract.py`](tests/contract/inventory_contract.py).
+It replays what the platform does with a provider, in the same order and with
+the same checks: a scheduled sync (discovery, sites, devices, then every object
+family page by page), single reads, the connection test, discovery, and delta
+reads for a provider that declares `delta`. It also checks that a broken
+configuration is reported as a provider error and that no secret reaches
+anything the provider returns.
+
+A provider's contract module subclasses `InventoryProviderContract` and
+provides two fixtures: `make_provider`, which builds a fresh provider over
+seeded data, and `expected`, an `ExpectedInventory` describing that data.
+Optional fixtures add a `broken_provider` and the `secret_values` to look for.
+[`tests/contract/test_git_contract.py`](tests/contract/test_git_contract.py)
+is the smallest example. Tests that only make sense for one provider stay in
+that provider's own module.
+
+The Git provider's contract and
+[`tests/api/test_git_real_repo.py`](tests/api/test_git_real_repo.py) read a
+real Git repository, cloned per read by `tests/git_repo.py` the way the
+platform clones a remote, so they need `git` on the `PATH`.
+
 ## Commit messages and pull requests
 
 Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/),
