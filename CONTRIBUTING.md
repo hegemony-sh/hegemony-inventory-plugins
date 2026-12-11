@@ -236,8 +236,11 @@ cannot use. The variables `JIRA_URL` and `JIRA_SCHEMA_KEY` there point it at ano
 site or schema.
 
 Locally, with an Atlassian account's email and [API
-token](https://id.atlassian.com/manage-profile/security/api-tokens) in the
-environment:
+token](https://id.atlassian.com/manage-profile/security/api-tokens) (a token without
+scopes) in the environment. The seed creates the schema, its object types, attributes
+and objects, so run it once with an account that is an Assets administrator, or a
+manager of an existing `HNET` schema. The contract tests only read: an account with
+the **Object schema users** role on the seeded schema is enough for them.
 
 ```bash
 export JIRA_URL=https://example.atlassian.net JIRA_EMAIL=you@example.com JIRA_API_TOKEN=...

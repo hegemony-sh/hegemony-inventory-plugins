@@ -28,7 +28,7 @@ from __future__ import annotations
 import base64
 import os
 import sys
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
@@ -224,17 +224,27 @@ class Assets:
             a["name"]: str(a["id"]) for a in self.call("GET", f"objecttype/{type_id}/attributes")
         }
 
-    def attribute(self, type_id: str, name: str, spec: Mapping[str, Any]) -> None:
+    def attribute(
+        self, type_id: str, name: str, spec: Mapping[str, Any] | Callable[[], Mapping[str, Any]]
+    ) -> None:
+        """Create the attribute when missing. A callable spec is built only then, so a
+        lookup it needs (the reference type) cannot fail a read-only load."""
         if name in self.attributes(type_id):
             return
         if not self.create:
             raise self._missing(f"attribute {name!r}")
-        self.call("POST", f"objecttypeattribute/{type_id}", json={"name": name, **spec})
+        body = spec if isinstance(spec, Mapping) else spec()
+        self.call("POST", f"objecttypeattribute/{type_id}", json={"name": name, **body})
 
-    def reference(self, target: str) -> dict[str, Any]:
-        kinds = self.call("GET", "config/referencetype")
-        kind = next(str(r["id"]) for r in kinds if r["name"] == REFERENCE_TYPE)
-        return {"type": 1, "typeValue": target, "additionalValue": kind}
+    def reference(self, target: str) -> Callable[[], dict[str, Any]]:
+        def build() -> dict[str, Any]:
+            kinds = self.call("GET", "config/referencetype")
+            kind = next((str(r["id"]) for r in kinds if r["name"] == REFERENCE_TYPE), None)
+            if kind is None:
+                raise SeedError(f"the site has no {REFERENCE_TYPE!r} reference type")
+            return {"type": 1, "typeValue": target, "additionalValue": kind}
+
+        return build
 
     def statuses(self) -> dict[str, str]:
         return {s["name"]: str(s["id"]) for s in self.call("GET", "config/statustype")}
@@ -274,6 +284,9 @@ def workspace(client: httpx.Client) -> str:
 
 @contextmanager
 def client() -> Iterator[httpx.Client]:
+    if not URL.startswith("https://"):
+        # Checked before any client opens: the credentials must not cross plain HTTP.
+        raise SeedError("JIRA_URL must be an https:// URL")
     with httpx.Client(
         auth=(EMAIL, TOKEN), timeout=60, headers={"Accept": "application/json"}
     ) as plain:

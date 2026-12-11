@@ -17,7 +17,7 @@ map or attribute name takes effect without discovering again.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from hegemony_inventory_sdk import ObjectTypeSpec, ProjectionBinding
 
@@ -45,13 +45,31 @@ class BindingPlan:
 
     bindings: tuple[ProjectionBinding, ...]
     warnings: tuple[str, ...]
+    #: The ``sites`` entry each bound site family came from.
+    sites: Mapping[str, JiraSiteBinding] = field(default_factory=dict)
+
+
+def _split(name: str, families: Iterable[str]) -> tuple[str | None, str]:
+    """A configured type name as (schema key or None, type name).
+
+    A schema key has no ``/``, so the qualifier ends at the first one, and only when it
+    names a discovered schema: ``HNET/LAN/WAN`` is type ``LAN/WAN`` in HNET, and a bare
+    ``LAN/WAN`` is that type in any schema.
+    """
+    text = name.strip()
+    schema, sep, rest = text.partition("/")
+    schemas = {family.split(".", 2)[1] for family in families}
+    if sep and slug(schema) in schemas:
+        return schema.strip(), rest.strip()
+    return None, text
 
 
 def _matches(name: str, families: Iterable[str]) -> list[str]:
     """The families an object-type name in the config refers to."""
-    schema, sep, type_name = name.strip().rpartition("/")
-    if sep:
-        wanted = family_id(schema.strip(), slug(type_name))
+    families = list(families)
+    schema, type_name = _split(name, families)
+    if schema is not None:
+        wanted = family_id(schema, slug(type_name))
         return [family for family in families if family == wanted]
     key = slug(type_name)
     return sorted(family for family in families if family.split(".", 2)[2] == key)
@@ -142,26 +160,35 @@ def plan_bindings(config: JiraProviderConfig, *, object_types: Iterable[str]) ->
                 "configured schemas; no devices are projected."
             )
     bound = {device_family} if device_family else set()
+    sites: dict[str, JiraSiteBinding] = {}
     for site in config.sites:
-        found = [family for family in _matches(site.object_type, families) if family not in bound]
+        # Ambiguity is judged on every match, before dropping families already bound:
+        # a bare name must not fall through to the one schema an earlier entry left.
+        found = _matches(site.object_type, families)
         if not found:
             warnings.append(
                 f"site object type {site.object_type!r} is not in the configured schemas."
             )
-        elif len(found) > 1:
+            continue
+        if len(found) > 1:
             warnings.append(
                 f"site object type {site.object_type!r} matches {', '.join(found)}; write it "
                 "as SCHEMAKEY/Type to pick one, or list each. None of them is projected until "
                 "it does."
             )
             continue
-        for family in found:
-            bound.add(family)
-            bindings.append(_site_binding(site, family))
-    return BindingPlan(tuple(bindings), tuple(warnings))
+        family = found[0]
+        if family in bound:
+            continue
+        bound.add(family)
+        sites[family] = site
+        bindings.append(_site_binding(site, family))
+    return BindingPlan(tuple(bindings), tuple(warnings), sites)
 
 
-def _configured_names(config: JiraProviderConfig, binding: ProjectionBinding) -> list[str]:
+def _configured_names(
+    config: JiraProviderConfig, binding: ProjectionBinding, sites: Mapping[str, JiraSiteBinding]
+) -> list[str]:
     """The attribute names the config gives for one binding, as written."""
     if binding.target == "device":
         device = config.device
@@ -177,21 +204,14 @@ def _configured_names(config: JiraProviderConfig, binding: ProjectionBinding) ->
             *config.field_map.values(),
         ]
     else:
-        site = next(
-            (
-                s
-                for s in config.sites
-                if binding.object_type in _matches(s.object_type, [binding.object_type])
-            ),
-            None,
-        )
+        site = sites.get(binding.object_type)
         names = [site.parent, site.address] if site else []
     return [name.strip() for name in names if name and name.strip()]
 
 
 def check_names(
     config: JiraProviderConfig,
-    bindings: Iterable[ProjectionBinding],
+    plan: BindingPlan,
     specs: Mapping[str, ObjectTypeSpec],
 ) -> tuple[str, ...]:
     """Warnings for configured type and attribute names that do not read the one meant.
@@ -202,7 +222,7 @@ def check_names(
     and which key to write instead. A key may be written in place of a name.
     """
     warnings = list(_type_name_warnings(config, specs))
-    for binding in bindings:
+    for binding in plan.bindings:
         spec = specs.get(binding.object_type)
         if spec is None:
             continue
@@ -212,7 +232,7 @@ def check_names(
             for key, prop in properties.items()
             if isinstance(prop, Mapping)
         }
-        for name in dict.fromkeys(_configured_names(config, binding)):
+        for name in dict.fromkeys(_configured_names(config, binding, plan.sites)):
             key = slug(name)
             exact = titles.get(name.casefold())
             if exact is not None and exact != key:
@@ -233,16 +253,16 @@ def _type_name_warnings(
     for name in names:
         if not name or not name.strip():
             continue
-        schema, sep, type_name = name.strip().rpartition("/")
+        schema, type_name = _split(name, specs)
         picked = set(_matches(name, specs))
         for family, spec in sorted(specs.items()):
             _, schema_key, type_key = family.split(".", 2)
             if spec.display_name.strip().casefold() != type_name.strip().casefold():
                 continue
-            if sep and schema_key != slug(schema):
+            if schema is not None and schema_key != slug(schema):
                 continue
             if family not in picked:
-                written = f"{schema.strip() if sep else schema_key.upper()}/{type_key}"
+                written = f"{schema if schema is not None else schema_key.upper()}/{type_key}"
                 yield (
                     f"object type {name!r} is stored as {family!r}, but the name reads "
                     f"another family; write {written!r} in the config instead"

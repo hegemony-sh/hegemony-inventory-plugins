@@ -177,11 +177,19 @@ class MockAssets:
         self.cap: int | None = None
         self.is_last: bool | None = True
         self.send_total = True
+        #: Send isLast and hasMoreResults as the strings Atlassian documents.
+        self.flags_as_text = False
+        #: Send hasMoreResults, and cap total as Assets does at this many.
+        self.has_more: bool | None = None
+        self.total_cap: int | None = None
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         if request.headers.get("Authorization") not in (BASIC, f"Bearer {TOKEN}"):
-            return httpx.Response(401, json={"errorMessages": [f"Bad token {TOKEN}"]})
+            # Echo what was sent, as a gateway might: the reader must mask it.
+            sent = request.headers.get("Authorization", "")
+            token = base64.b64decode(sent.removeprefix("Basic ")).decode().partition(":")[2]
+            return httpx.Response(401, json={"errorMessages": [f"Bad token {token} {sent}"]})
         path = request.url.path
         if path in self.routes:
             answer = self.routes[path]
@@ -218,10 +226,18 @@ class MockAssets:
             size = min(size, self.cap)
         page = rows[start : start + size]
         body: dict[str, Any] = {"values": page, "objectTypeAttributes": []}
+        done = start + len(page) >= len(rows)
         if self.send_total:
-            body["total"] = len(rows)
+            body["total"] = min(len(rows), self.total_cap or len(rows))
         if self.is_last is not None:
-            body["isLast"] = start + len(page) >= len(rows) if self.is_last else False
+            body["isLast"] = done if self.is_last else False
+        if self.has_more is not None:
+            # As a live site does: true only past the 1000-object cap, else false.
+            body["hasMoreResults"] = bool(self.has_more) and not done
+        if self.flags_as_text:
+            for flag in ("isLast", "hasMoreResults"):
+                if flag in body:
+                    body[flag] = str(body[flag]).lower()
         return httpx.Response(200, json=body)
 
     def aql_requests(self) -> list[httpx.Request]:
@@ -266,6 +282,14 @@ async def _mapping(object_type: str = "jira.hnet.network_device") -> ObjectField
 )
 def test_names_become_keys(name, expected):
     assert slug(name) == expected
+
+
+def test_a_long_collision_key_survives_slug():
+    long = "x" * 70
+    keys = assign_keys([{"id": "1", "name": long}, {"id": "31", "name": long + "!"}])
+    assert keys["1"] == "x" * 60
+    assert keys["31"] == "x" * 57 + "_31"
+    assert slug(keys["31"]) == keys["31"]
 
 
 def test_keys_stay_unique_and_the_oldest_keeps_the_plain_one():
@@ -532,6 +556,71 @@ async def test_a_site_name_in_two_schemas_binds_neither(assets, monkeypatch):
     )
 
 
+@pytest.mark.parametrize("name", ["HNET/LAN/WAN", "LAN/WAN", "hnet/lan_wan"])
+async def test_a_type_name_may_hold_a_slash(assets, monkeypatch, name):
+    monkeypatch.setitem(TYPES, "34", [*TYPES["34"], {"id": "42", "name": "LAN/WAN"}])
+    provider = _provider(
+        {
+            "schemas": ["HNET"],
+            "device": {"object_type": None},
+            "sites": [{"object_type": name, "parent": None, "address": None}],
+        }
+    )
+    result = await _discover(provider)
+    assert [b.object_type for b in result.bindings] == ["jira.hnet.lan_wan"]
+    assert result.warnings == ()
+
+
+async def test_a_bare_site_name_does_not_fall_through_to_the_other_schema(assets, monkeypatch):
+    monkeypatch.setitem(TYPES, "1", [*TYPES["1"], {"id": "5", "name": "Location"}])
+    provider = _provider(
+        {
+            "device": {"object_type": "HNET/Network Device"},
+            "sites": [{"object_type": "HNET/Location"}, {"object_type": "Location"}],
+        }
+    )
+    result = await _discover(provider)
+    assert [b.object_type for b in result.bindings] == [
+        "jira.hnet.network_device",
+        "jira.hnet.location",
+    ]
+    assert any("site object type 'Location' matches" in w for w in result.warnings)
+
+
+async def test_site_names_are_checked_from_the_entry_that_bound(assets, monkeypatch):
+    monkeypatch.setitem(TYPES, "1", [*TYPES["1"], {"id": "5", "name": "Location"}])
+    provider = _provider(
+        {
+            "device": {"object_type": "HNET/Network Device"},
+            "sites": [
+                {"object_type": "Location", "address": "Address"},
+                {"object_type": "HNET/Location", "address": "Street"},
+            ],
+        }
+    )
+    result = await _discover(provider)
+    assert "jira.hnet.location has no attribute 'Street'" in result.warnings
+
+
+async def test_a_filter_for_a_family_discovery_did_not_find_is_warned_about(assets):
+    provider = _provider(
+        {
+            "schemas": ["HNET"],
+            "inventory_filter": {
+                "queries": {
+                    "jira.hnet.network_device": '"Status" = "Active"',
+                    "jira.hnet.router": '"Status" = "Active"',
+                }
+            },
+        }
+    )
+    result = await _discover(provider)
+    assert result.warnings == (
+        "inventory_filter names 'jira.hnet.router', which discovery did not find; "
+        "its query is not applied to any family",
+    )
+
+
 async def test_a_binding_naming_a_missing_attribute_is_warned_about(assets):
     provider = _provider(
         {
@@ -733,6 +822,66 @@ async def test_without_is_last_the_total_or_a_short_page_ends_the_read(assets, i
     assert [d.external_id for d in found] == ["1", "2", "3", "4", "5"]
 
 
+async def test_text_flags_and_a_capped_total_do_not_end_the_read_early(assets):
+    """Assets caps total at 1000 and documents isLast as a string."""
+    mapping = await _mapping()
+    assets.objects["15"] = [_device(i) for i in range(1, 8)]
+    assets.flags_as_text = True
+    found = await _provider({"page_size": 2}).list_objects(
+        "jira.hnet.network_device", context=_ctx(object_mapping=mapping)
+    )
+    assert len(found) == 7
+    assert len(assets.aql_requests()) == 4
+
+
+async def test_has_more_results_false_does_not_end_the_read(assets):
+    """A live site sends hasMoreResults false on page one of three: isLast decides."""
+    mapping = await _mapping()
+    assets.objects["15"] = [_device(i) for i in range(1, 6)]
+    assets.has_more = False
+    found = await _provider({"page_size": 2}).list_objects(
+        "jira.hnet.network_device", context=_ctx(object_mapping=mapping)
+    )
+    assert len(found) == 5
+
+
+@pytest.mark.parametrize("is_last", [None, False])
+async def test_has_more_results_decides_when_the_total_is_capped(assets, monkeypatch, is_last):
+    mapping = await _mapping()
+    rows = [_device(i) for i in range(1, 1206)]
+    assets.objects["15"] = rows
+    assets.is_last = is_last
+    assets.has_more = True
+    assets.total_cap = 1000
+    found = await _provider({"page_size": 500}).list_objects(
+        "jira.hnet.network_device", context=_ctx(object_mapping=mapping)
+    )
+    assert len(found) == 1205
+
+
+async def test_a_total_of_1000_without_flags_reads_until_a_short_page(assets):
+    mapping = await _mapping()
+    assets.objects["15"] = [_device(i) for i in range(1, 1206)]
+    assets.is_last = None
+    assets.total_cap = 1000
+    found = await _provider({"page_size": 500}).list_objects(
+        "jira.hnet.network_device", context=_ctx(object_mapping=mapping)
+    )
+    assert len(found) == 1205
+
+
+async def test_attribute_values_that_are_not_a_list_are_a_schema_error(assets):
+    mapping = await _mapping()
+    assets.objects["15"] = [
+        _device(1, attributes=[{"objectTypeAttributeId": "13", "objectAttributeValues": 1}])
+    ]
+    with pytest.raises(InventoryProviderError) as raised:
+        await _provider().list_objects(
+            "jira.hnet.network_device", context=_ctx(object_mapping=mapping)
+        )
+    assert raised.value.envelope.code == ProviderErrorCode.SCHEMA_VALIDATION_FAILED
+
+
 async def test_an_empty_family_is_one_search(assets):
     mapping = await _mapping()
     assert (
@@ -918,6 +1067,8 @@ async def test_a_refused_token_is_an_auth_failure_with_the_token_masked(assets):
     assert envelope.code == ProviderErrorCode.AUTH_FAILED
     assert "Bad token" in envelope.message
     assert "wrong-token" not in envelope.message
+    wrong = base64.b64encode(f"{USER}:wrong-token-0123456789".encode()).decode()
+    assert wrong not in envelope.message
 
 
 async def test_an_empty_token_is_refused_without_asking(assets):

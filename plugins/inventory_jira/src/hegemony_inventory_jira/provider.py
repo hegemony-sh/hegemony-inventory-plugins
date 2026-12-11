@@ -98,6 +98,15 @@ def _text(value: Any) -> str | None:
     return text or None
 
 
+def _flag(value: Any) -> bool | None:
+    """A boolean Assets sends as a bool or as the strings ``"true"``/``"false"``."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.strip().lower() in {"true", "false"}:
+        return value.strip().lower() == "true"
+    return None
+
+
 def _digits(value: Any) -> str | None:
     """``value`` as a canonical Assets id, or ``None`` when it is not one."""
     text = _text(value)
@@ -197,6 +206,14 @@ def _value(attribute: _Attribute, raw: Mapping[str, Any]) -> Any:
     return _text(raw.get("displayValue")) or _text(value)
 
 
+class _MalformedRecord(ValueError):
+    """An object whose attribute values are not a list; the reader turns it typed."""
+
+    def __init__(self, key: str) -> None:
+        super().__init__(key)
+        self.key = key
+
+
 def _record(item: Mapping[str, Any], attributes: Iterable[_Attribute]) -> dict[str, Any]:
     """An Assets object as the mapping reads it: ``attrs`` by key, ``refs`` for edges."""
     by_id = {attribute.id: attribute for attribute in attributes}
@@ -211,9 +228,10 @@ def _record(item: Mapping[str, Any], attributes: Iterable[_Attribute]) -> dict[s
         attribute = by_id.get(str(_digits(entry.get("objectTypeAttributeId"))))
         if attribute is None:
             continue
-        raws = [
-            raw for raw in (entry.get("objectAttributeValues") or []) if isinstance(raw, Mapping)
-        ]
+        listed = entry.get("objectAttributeValues")
+        if listed is not None and not isinstance(listed, list):
+            raise _MalformedRecord(attribute.key)
+        raws = [raw for raw in listed or [] if isinstance(raw, Mapping)]
         values = [value for raw in raws if (value := _value(attribute, raw)) is not None]
         attrs[attribute.key] = values if attribute.many else (values[0] if values else None)
         if attribute.kind == "ref":
@@ -486,6 +504,16 @@ class JiraInventoryProvider(InventoryProvider):
             safe_details=details,
         )
 
+    def _record(
+        self, item: Mapping[str, Any], attributes: Iterable[_Attribute], operation: str
+    ) -> dict[str, Any]:
+        try:
+            return _record(item, attributes)
+        except _MalformedRecord as exc:
+            raise self._malformed(
+                "Jira Assets object attribute values are malformed", operation, attribute=exc.key
+            ) from None
+
     # -- object families ------------------------------------------------------------
 
     def _family(self, object_type: str, context: ProviderCallContext) -> _Family | None:
@@ -652,20 +680,23 @@ class JiraInventoryProvider(InventoryProvider):
                 # Kept once, whether it repeats on this page or an earlier one.
                 if ident not in seen:
                     seen.add(ident)
-                    fresh.append(_record(item, attributes))
+                    fresh.append(self._record(item, attributes, operation))
             if fresh:
                 yield fresh
             if not items:
                 return
             data = response.data
-            is_last = data.get("isLast")
+            is_last = _flag(data.get("isLast"))
             if is_last is True:
                 return
             start += len(items)
-            total = data.get("total")
-            if is_last is not False:
-                # Without isLast, the total decides; without either, a short page does.
-                if isinstance(total, int) and not isinstance(total, bool):
+            # hasMoreResults only says the match passed Assets' 1000-object total cap:
+            # a live site sends false on the first of three pages. True keeps reading.
+            if is_last is None and _flag(data.get("hasMoreResults")) is not True:
+                # Without isLast, the total decides; without that, a short page. A total
+                # of 1000 or more may be the cap, so it proves nothing.
+                total = data.get("total")
+                if isinstance(total, int) and not isinstance(total, bool) and total < 1000:
                     if start >= total:
                         return
                 elif len(items) < size:
@@ -744,7 +775,7 @@ class JiraInventoryProvider(InventoryProvider):
         match = next((item for item in items if _digits(item.get("id")) == number), None)
         if match is None:
             raise self._not_found(object_type, identifier, context.operation)
-        return self._describe(family, _record(match, attributes))
+        return self._describe(family, self._record(match, attributes, context.operation))
 
     def _not_found(
         self, object_type: str, identifier: str, operation: str
@@ -891,7 +922,13 @@ class JiraInventoryProvider(InventoryProvider):
             warnings=(
                 *warnings,
                 *plan.warnings,
-                *check_names(self.config, plan.bindings, {spec.id: spec for spec in specs}),
+                *check_names(self.config, plan, {spec.id: spec for spec in specs}),
+                *(
+                    f"inventory_filter names {family!r}, which discovery did not find; "
+                    "its query is not applied to any family"
+                    for family in sorted(self.config.inventory_filter.queries)
+                    if family not in mappings
+                ),
             ),
         )
 

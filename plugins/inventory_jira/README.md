@@ -33,6 +33,8 @@ and above). The provider reads it with an Atlassian account:
    users** role (read only) on each schema to read.
 2. Create an **API token** for it at
    [id.atlassian.com → Security → API tokens](https://id.atlassian.com/manage-profile/security/api-tokens).
+   Choose **Create API token**, not **Create API token with scopes**: a scoped token
+   works only through `api.atlassian.com`, which this provider does not use.
 3. Store the token in a secret backend Hegemony can read.
 
 The provider talks only to the site you configure. Assets is read through the site's own
@@ -81,10 +83,12 @@ Minimal config:
 
 Assets has no fixed data model: every site builds its own schemas and object types. So
 this provider ships no list of families. **Discover** reads the configured schemas and
-makes every object type in them a family; the platform keeps what it found and hands it
-back on each read. Until then the provider refuses device and site reads with an error
-saying to run Discover. Hegemony runs discovery automatically when the object-type
-editor loads and before every sync. Run it again after adding object types or
+makes every object type in them a family; the platform keeps what it found, offers the
+families in its catalogue, and builds the device and site bindings from them. Until
+then nothing is projected as a device or a site. A read of one family by its id
+(`jira.hnet.network_device`) works without it; the plain device and site reads never
+do, as devices and sites come only through the bindings. Hegemony runs discovery
+automatically when the object-type editor loads and before every sync. Run it again after adding object types or
 attributes in Assets.
 
 ## What is read
@@ -191,8 +195,9 @@ in full.
 
 **Paging.** Objects are read in key order, which follows the object id, by offset until
 Assets says the last page was sent. An object created during a read lands on the last
-page; an object deleted during a read moves the later ones up by one, so the one that
-crosses a page boundary is read by the next sync.
+page. An object deleted during a read moves the later ones up by one, so the one that
+crosses a page boundary is missed by that sync. The next sync reads it, unless an
+earlier object is deleted during that read too.
 
 ## Linking back to Jira
 
@@ -204,6 +209,9 @@ browser reaches the site at a different address than the provider.
 
 - No delta reads (see above).
 - No writes back to Assets.
+- A reference attribute's edge points into the family of the object type it references.
+  Where Assets lets that attribute hold objects of a child type, such an object is
+  linked by its id under the parent type's family, not its own.
 - Jira Data Center's Assets (Insight) REST API is not supported; only Jira Cloud.
 
 ## Tested releases
