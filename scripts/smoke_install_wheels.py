@@ -21,9 +21,10 @@ EXPECTED_MODULES = (
     "hegemony_inventory_netbox",
     "hegemony_inventory_git",
     "hegemony_inventory_nautobot",
+    "hegemony_inventory_glpi",
 )
 
-EXPECTED_ENTRY_POINTS = {"netbox", "git", "nautobot"}
+EXPECTED_ENTRY_POINTS = {"netbox", "git", "nautobot", "glpi"}
 
 
 def expected_licenses() -> dict[str, str]:

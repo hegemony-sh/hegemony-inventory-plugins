@@ -20,6 +20,7 @@ PACKAGE_PYPROJECTS = [
     ROOT / "plugins" / "inventory_netbox" / "pyproject.toml",
     ROOT / "plugins" / "inventory_git" / "pyproject.toml",
     ROOT / "plugins" / "inventory_nautobot" / "pyproject.toml",
+    ROOT / "plugins" / "inventory_glpi" / "pyproject.toml",
 ]
 PROVIDER_PYPROJECTS = PACKAGE_PYPROJECTS[1:]
 
@@ -71,13 +72,14 @@ def test_inventory_plugin_entry_points_are_declared() -> None:
     entries = entry_points(group="hegemony.inventory_plugins")
     by_name = {entry.name: entry for entry in entries}
 
-    assert {"netbox", "git", "nautobot"} <= set(by_name)
+    assert {"netbox", "git", "nautobot", "glpi"} <= set(by_name)
     # One registry for all of them, as the platform loads them: every provider can be
     # installed beside every other.
     registry = RecordingRegistry()
-    for name in ("netbox", "git", "nautobot"):
+    for name in ("netbox", "git", "nautobot", "glpi"):
         by_name[name].load()(registry)
 
-    assert set(registry.providers) == {"netbox", "git", "nautobot"}
+    assert set(registry.providers) == {"netbox", "git", "nautobot", "glpi"}
     assert {"ip_prefix", "ip_address", "vlan"} <= set(registry.object_types)
     assert {"nautobot.device", "nautobot.location"} <= set(registry.object_types)
+    assert {"glpi.network_equipment", "glpi.location"} <= set(registry.object_types)

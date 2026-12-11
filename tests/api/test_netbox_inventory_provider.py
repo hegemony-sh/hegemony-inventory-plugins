@@ -2696,7 +2696,7 @@ async def test_netbox_deeply_nested_reply_is_a_schema_error(
 def test_netbox_refusal_detail_ignores_deeply_nested_json() -> None:
     # The refusal path reads at most 4 KiB, which some Python builds already
     # nest too deeply for json; a longer body shows the guard on any build.
-    assert netbox_http._refusal_detail(_DEEPLY_NESTED_JSON, None) is None
+    assert netbox_http._refusal_detail(_DEEPLY_NESTED_JSON, ()) is None
 
 
 @pytest.mark.asyncio

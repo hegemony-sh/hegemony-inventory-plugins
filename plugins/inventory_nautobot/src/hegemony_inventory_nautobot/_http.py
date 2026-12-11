@@ -15,6 +15,11 @@ HTTP-backed provider reads its source under the same protections:
   reported under the SDK's error codes;
 - the token is resolved once per provider rather than once per request.
 
+A source that answers a list with a bare JSON array, or pages through a header rather
+than a ``next`` link, reads through :meth:`HttpSource.request`, which hands back the
+parsed body whatever its shape and the response headers; :meth:`HttpSource.request_json`
+is that call for a source that answers every request with one JSON object.
+
 Each provider carries its own copy of this module rather than importing a shared one:
 the repository's providers depend on the SDK and on nothing else of each other, and
 the SDK is a contract rather than an HTTP client. ``tests/api/test_http_sources.py``
@@ -28,7 +33,7 @@ import asyncio
 import builtins
 import json
 import zlib
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from time import monotonic
@@ -44,7 +49,7 @@ from hegemony_inventory_sdk import (
     ProviderErrorEnvelope,
 )
 
-__all__ = ["HttpSource", "origin_of", "token_forms"]
+__all__ = ["HttpResponse", "HttpSettings", "HttpSource", "origin_of", "token_forms"]
 
 #: The longest a resolved token is reused before it is looked up again.
 TOKEN_REUSE_SECONDS = 300.0
@@ -56,7 +61,7 @@ REFUSAL_DETAIL_MAX_CHARS = 300
 RETRY_ATTEMPTS = 4
 #: Authorization schemes recognised at the start of a stored token, so a token stored
 #: with its scheme is sent as it is rather than prefixed a second time.
-KNOWN_AUTH_SCHEMES = frozenset({"bearer", "token", "basic"})
+KNOWN_AUTH_SCHEMES = frozenset({"bearer", "token", "basic", "user_token"})
 
 
 def origin_of(parsed_url: ParseResult) -> tuple[str, str, int | None]:
@@ -126,22 +131,40 @@ async def _read_refusal_body(response: httpx.Response) -> bytes:
     return bytes(body)
 
 
-def _refusal_detail(body: bytes, token: str | None) -> str | None:
-    """The source's ``detail`` string from a refused response's body, fit to show.
+def _drf_detail(payload: Any) -> str | None:
+    """The reason Django REST framework gives for a refusal: ``{"detail": "..."}``."""
+    detail = payload.get("detail") if isinstance(payload, dict) else None
+    return detail if isinstance(detail, str) else None
 
-    It lands in logs and in the sync history, so it is flattened to one line and cut
-    short, and the token is masked in case something in front of the source echoes the
-    header back. Masking comes first, on the text as it arrived: cut first, and a token
-    straddling the cut leaves its front half behind, which no longer matches.
+
+def _refusal_detail(
+    body: bytes,
+    secrets: Sequence[str | None],
+    reader: Callable[[Any], str | None] | None = None,
+) -> str | None:
+    """The source's reason from a refused response's body, fit to show.
+
+    ``reader`` picks the reason out of the parsed body; without one it is Django REST
+    framework's ``detail``. The reason lands in logs and in the sync history, so it is
+    flattened to one line and cut short, and every secret sent with the request is
+    masked in case something in front of the source echoes a header back. Masking comes
+    first, on the text as it arrived: cut first, and a secret straddling the cut leaves
+    its front half behind, which no longer matches.
     """
     try:
         payload = json.loads(body)
     except (ValueError, RecursionError):
         return None
-    detail = payload.get("detail") if isinstance(payload, dict) else None
+    try:
+        detail = (reader or _drf_detail)(payload)
+    except (TypeError, ValueError, KeyError, IndexError, AttributeError):
+        return None
     if not isinstance(detail, str):
         return None
-    for secret in token_forms(token):
+    forms = sorted(
+        {form for secret in secrets for form in token_forms(secret)}, key=len, reverse=True
+    )
+    for secret in forms:
         detail = detail.replace(secret, "***")
     flattened = " ".join("".join(ch if ch.isprintable() else " " for ch in detail).split())
     if len(flattened) > REFUSAL_DETAIL_MAX_CHARS:
@@ -229,6 +252,21 @@ class HttpSettings:
     public_url: str | None = None
     #: Headers sent with every request, after the Authorization header.
     extra_headers: tuple[tuple[str, str], ...] = ()
+    #: Picks the source's reason out of a refusal's parsed JSON body; ``None`` reads
+    #: Django REST framework's ``{"detail": "..."}``.
+    detail_reader: Callable[[Any], str | None] | None = None
+    #: Starts of a 400's reason that mean the credentials were refused, for a source
+    #: that answers a bad credential with 400 rather than 401: reported as
+    #: AUTH_FAILED rather than as a malformed query.
+    auth_refusal_details: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class HttpResponse:
+    """One parsed response: its JSON body, whatever its shape, and its headers."""
+
+    data: Any
+    headers: httpx.Headers
 
 
 class HttpSource:
@@ -420,29 +458,74 @@ class HttpSource:
         client: httpx.AsyncClient | None = None,
         method: str = "GET",
         base_url: str | None = None,
+        headers: Mapping[str, str] | None = None,
+        send_token: bool = True,
+        secrets: Sequence[str | None] = (),
     ) -> dict[str, Any]:
         """One JSON object from the source, or the provider error that says why not."""
+        response = await self.request(
+            path_or_url,
+            operation,
+            client=client,
+            method=method,
+            base_url=base_url,
+            headers=headers,
+            send_token=send_token,
+            secrets=secrets,
+        )
+        if not isinstance(response.data, dict):
+            raise self.error(
+                ProviderErrorCode.SCHEMA_VALIDATION_FAILED,
+                f"{self.settings.product} response was not a JSON object",
+                operation,
+            )
+        return response.data
+
+    async def request(
+        self,
+        path_or_url: str,
+        operation: str,
+        *,
+        client: httpx.AsyncClient | None = None,
+        method: str = "GET",
+        base_url: str | None = None,
+        headers: Mapping[str, str] | None = None,
+        send_token: bool = True,
+        secrets: Sequence[str | None] = (),
+    ) -> HttpResponse:
+        """One JSON body from the source, any shape, with the response's headers.
+
+        ``headers`` are sent with this request after every other header. ``send_token``
+        false neither resolves nor sends the stored token, for a source that trades the
+        token for a session once and is then asked under that session; a header the
+        caller or ``extra_headers`` names is still sent. ``secrets`` are the
+        credentials in ``headers``, masked like the token in any reason the source gives.
+        """
         product = self.settings.product
         base_url = base_url or self.settings.base_url
         await self._services.validate_url(base_url, operation=operation)
         url = self.request_url(path_or_url, operation, base_url=base_url)
-        token = await self.token(operation)
+        token = await self.token(operation) if send_token else None
         authorization_values = self.authorization_values(token)
+        masked = (token, *secrets)
         async with AsyncExitStack() as stack:
             if client is None:
                 client = await stack.enter_async_context(self.client())
             for attempt in range(RETRY_ATTEMPTS):
                 last_attempt = attempt == RETRY_ATTEMPTS - 1
                 for auth_index, authorization in enumerate(authorization_values):
-                    headers = {"Authorization": authorization} if authorization else {}
+                    # Case-blind, so a later header replaces an earlier one however
+                    # either is spelled.
+                    sent = httpx.Headers({"Authorization": authorization} if authorization else {})
                     # Only encodings _read_capped can inflate under the cap.
-                    headers["Accept-Encoding"] = "gzip, deflate"
-                    headers.update(dict(self.settings.extra_headers))
+                    sent["Accept-Encoding"] = "gzip, deflate"
+                    sent.update(dict(self.settings.extra_headers))
+                    sent.update(headers or {})
                     try:
                         # Streamed: the status arrives before the body does, so an error
                         # response is read only as far as needed, and a success is read
                         # under the cap.
-                        async with client.stream(method, url, headers=headers) as resp:
+                        async with client.stream(method, url, headers=sent) as resp:
                             status = resp.status_code
                             if status in {401, 403}:
                                 if auth_index < len(authorization_values) - 1:
@@ -450,7 +533,7 @@ class HttpSource:
                                 # Forgotten, so a secret rotated since it was read is
                                 # read again next time.
                                 self._resolved_token = None
-                                raise await self._auth_failed(resp, token, operation)
+                                raise await self._auth_failed(resp, masked, operation)
                             if status == 404:
                                 raise self.error(
                                     ProviderErrorCode.NOT_FOUND,
@@ -471,9 +554,10 @@ class HttpSource:
                             if not 200 <= status < 300:
                                 # 4xx, and 3xx: a redirect is never followed, and its
                                 # body is not the source's answer even when it is JSON.
-                                raise self._client_error(status, operation)
+                                raise await self._client_error(resp, masked, operation)
                             body = await self._read_capped(resp, operation)
-                        return self._parse(body, operation)
+                            response_headers = resp.headers
+                        return HttpResponse(self._parse(body, operation), response_headers)
                     except httpx.TimeoutException as exc:
                         if not last_attempt:
                             await asyncio.sleep(0.2 * (2**attempt))
@@ -503,10 +587,10 @@ class HttpSource:
             retryable=True,
         )
 
-    def _parse(self, body: bytes, operation: str) -> dict[str, Any]:
+    def _parse(self, body: bytes, operation: str) -> Any:
         product = self.settings.product
         try:
-            data = json.loads(body)
+            return json.loads(body)
         except (ValueError, RecursionError) as exc:
             # RecursionError: json gives up on deep nesting.
             raise self._from_exception(
@@ -515,13 +599,6 @@ class HttpSource:
                 operation,
                 exc,
             ) from exc
-        if not isinstance(data, dict):
-            raise self.error(
-                ProviderErrorCode.SCHEMA_VALIDATION_FAILED,
-                f"{product} response was not a JSON object",
-                operation,
-            )
-        return data
 
     async def _read_capped(self, response: httpx.Response, operation: str) -> bytes:
         """Read a streamed body, refusing one that grows past the configured cap.
@@ -601,10 +678,12 @@ class HttpSource:
         )
 
     async def _auth_failed(
-        self, response: httpx.Response, token: str | None, operation: str
+        self, response: httpx.Response, secrets: Sequence[str | None], operation: str
     ) -> InventoryProviderError:
         """The error for a refused token, with the source's own reason where it gave one."""
-        detail = _refusal_detail(await _read_refusal_body(response), token)
+        detail = _refusal_detail(
+            await _read_refusal_body(response), secrets, self.settings.detail_reader
+        )
         safe_details: dict[str, Any] = {"status_code": response.status_code}
         message = f"{self.settings.product} authentication failed"
         if detail:
@@ -614,9 +693,28 @@ class HttpSource:
             ProviderErrorCode.AUTH_FAILED, message, operation, safe_details=safe_details
         )
 
-    def _client_error(self, status_code: int, operation: str) -> InventoryProviderError:
-        safe_details = {"status_code": status_code}
+    async def _client_error(
+        self, response: httpx.Response, secrets: Sequence[str | None], operation: str
+    ) -> InventoryProviderError:
+        status_code = response.status_code
+        safe_details: dict[str, Any] = {"status_code": status_code}
         if status_code in {400, 422}:
+            # A query's refusal can quote the query back, so its reason stays private.
+            # It is read only to tell a refused credential from a refused query, for a
+            # source that says the first with a 400, and shown only then.
+            if status_code == 400 and self.settings.auth_refusal_details:
+                detail = _refusal_detail(
+                    await _read_refusal_body(response), secrets, self.settings.detail_reader
+                )
+                if detail and detail.startswith(self.settings.auth_refusal_details):
+                    self._resolved_token = None
+                    safe_details["source_detail"] = detail
+                    return self.error(
+                        ProviderErrorCode.AUTH_FAILED,
+                        f"{self.settings.product} authentication failed: {detail}",
+                        operation,
+                        safe_details=safe_details,
+                    )
             return self.error(
                 ProviderErrorCode.MALFORMED_QUERY,
                 f"{self.settings.product} rejected the query or request",

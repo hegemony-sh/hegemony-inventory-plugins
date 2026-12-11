@@ -9,7 +9,7 @@
 # are installed with the SDK they pin, from this checkout, so the fuzzers
 # exercise the code of the pull request.
 
-pip3 install --no-cache-dir ./packages/inventory_sdk ./plugins/inventory_netbox ./plugins/inventory_git ./plugins/inventory_nautobot
+pip3 install --no-cache-dir ./packages/inventory_sdk ./plugins/inventory_netbox ./plugins/inventory_git ./plugins/inventory_nautobot ./plugins/inventory_glpi
 
 python3 fuzz/seed_corpus.py build/fuzz-corpus
 
