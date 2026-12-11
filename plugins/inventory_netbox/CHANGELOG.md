@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.0 (2026-12-11)
+
+### Bug fixes
+
+- let a request header replace a provider header in any case (93fd582)
+
+
 ## 0.7.0 (2026-12-11)
 
 ### Bug fixes

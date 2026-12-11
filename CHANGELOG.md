@@ -1,3 +1,28 @@
+## [0.8.0](https://github.com/hegemony-sh/hegemony-inventory-plugins/compare/v0.7.0...v0.8.0) (2026-12-11)
+
+### Features
+
+* **glpi:** add a GLPI inventory provider ([bbedc8e](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/bbedc8e2f66501fca3113d389b45bd4c7adc2b85))
+
+### Bug Fixes
+
+* **glpi,nautobot,netbox:** let a request header replace a provider header in any case ([93fd582](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/93fd582cd09ddb8213bb1f499e08fb8c92dd1397))
+* **glpi:** keep a configured id rule when reading one object ([d75ebda](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/d75ebda855879827d973b596c7a929196c7015fd))
+* **glpi:** refuse a filter on is_deleted ([7b896f4](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/7b896f4ebb9deecb546513e4a27bc05ffb64bfc7))
+* **glpi:** refuse unreadable ids and totals, and classify token login switched off ([5cb7aee](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/5cb7aee867531baf429ec615cd072cbcc5775aa5))
+* **glpi:** treat an id above the unsigned 32-bit maximum as not found ([9643ed3](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/9643ed3f7e1ffb886941034e667e0da80cb72c08))
+
+
+### Package versions at this tag
+
+| Package | Version | Published by this release |
+| --- | --- | --- |
+| `hegemony-inventory-sdk` | 0.6.3 |  |
+| `hegemony-inventory-netbox` | 0.8.0 | yes |
+| `hegemony-inventory-git` | 0.6.3 |  |
+| `hegemony-inventory-nautobot` | 0.8.0 | yes |
+| `hegemony-inventory-glpi` | 0.8.0 | yes |
+
 ## [0.7.0](https://github.com/hegemony-sh/hegemony-inventory-plugins/compare/v0.6.3...v0.7.0) (2026-12-11)
 
 ### Features
