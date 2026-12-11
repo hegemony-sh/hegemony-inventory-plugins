@@ -25,6 +25,7 @@ Settings, from the environment:
 
 from __future__ import annotations
 
+import base64
 import os
 import sys
 from collections.abc import Iterator, Mapping
@@ -148,6 +149,15 @@ class SeedError(RuntimeError):
     pass
 
 
+def _redact(text: str) -> str:
+    """The first 500 characters of a body, with the token and Basic pair masked."""
+    basic = base64.b64encode(f"{EMAIL}:{TOKEN}".encode()).decode()
+    for secret in (basic, TOKEN):
+        if secret:
+            text = text.replace(secret, "***")
+    return text[:500]
+
+
 class Assets:
     """A small Assets client: create what is missing, or only look it up."""
 
@@ -159,7 +169,7 @@ class Assets:
     def call(self, method: str, path: str, **kwargs: Any) -> Any:
         response = self.client.request(method, path, **kwargs)
         if response.status_code >= 400:
-            raise SeedError(f"{method} {path}: {response.status_code} {response.text[:500]}")
+            raise SeedError(f"{method} {path}: {response.status_code} {_redact(response.text)}")
         return response.json() if response.content else None
 
     def _missing(self, what: str) -> SeedError:
@@ -168,9 +178,20 @@ class Assets:
             "`uv run python -m tests.integration.jira_seed` once to create it"
         )
 
+    def _find_schema(self) -> dict[str, Any] | None:
+        start = 0
+        while True:
+            page = self.call(
+                "GET", "objectschema/list", params={"startAt": start, "maxResults": 100}
+            )
+            values = page.get("values") or []
+            found = next((s for s in values if s["objectSchemaKey"] == SCHEMA_KEY), None)
+            start += len(values)
+            if found or not values or page.get("isLast") or start >= page.get("total", 0):
+                return found
+
     def schema(self) -> str:
-        schemas = self.call("GET", "objectschema/list", params={"maxResults": 100})["values"]
-        found = next((s for s in schemas if s["objectSchemaKey"] == SCHEMA_KEY), None)
+        found = self._find_schema()
         if found is None:
             if not self.create:
                 raise SeedError(f"schema {SCHEMA_KEY} is missing; run jira_seed once")

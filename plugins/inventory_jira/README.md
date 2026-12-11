@@ -133,7 +133,9 @@ defaults are the names in the test schema:
 Set a field to `null` to leave its column empty, and `object_type` to `null` to project
 no devices. A device with no management address is not projected. When more than one
 configured schema has an object type of that name, write `SCHEMAKEY/Network Device`;
-discovery warns and binds none until it is unambiguous.
+discovery warns and binds none until it is unambiguous. A type, like an attribute,
+may be written by its key (`HNET/network_device_40`), and Discover warns when a type's
+name reads another family because its key got its id appended.
 
 An attribute may also be written as its key (`management_ipv4_31`). Bindings are
 rebuilt from the config on every sync and read the key the name makes, so Discover
@@ -154,7 +156,9 @@ The default `status_map` uses Assets' global statuses:
 Each entry in `sites` names an object type whose objects become sites, with `parent`
 (a reference attribute to the parent site, `Parent` by default) and `address` (`Address`
 by default). A site's external id is the family id and the object id,
-`jira.hnet.location:3`. A device hangs from the site its `site` attribute references.
+`jira.hnet.location:3`. A device hangs from the site its `site` attribute references. A
+name that matches a type in more than one schema binds none of them, with a warning:
+write `SCHEMAKEY/Location`, or list one entry per schema.
 
 ## Scoping what is read
 

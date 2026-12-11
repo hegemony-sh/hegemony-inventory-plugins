@@ -493,6 +493,45 @@ async def test_a_binding_may_name_the_key_itself(assets, colliding_names):
     assert result.warnings == ()
 
 
+async def test_a_type_name_whose_key_has_its_id_added_is_warned_about(assets, monkeypatch):
+    monkeypatch.setitem(TYPES, "34", [*TYPES["34"], {"id": "40", "name": "Network-Device"}])
+    provider = _provider({"schemas": ["HNET"], "device": {"object_type": "HNET/Network-Device"}})
+    result = await _discover(provider)
+    assert "jira.hnet.network_device_40" in result.mappings
+    # The name reads the older type, so discovery says which key to write.
+    assert result.bindings[0].object_type == "jira.hnet.network_device"
+    assert (
+        "object type 'HNET/Network-Device' is stored as 'jira.hnet.network_device_40', but "
+        "the name reads another family; write 'HNET/network_device_40' in the config instead"
+    ) in result.warnings
+    keyed = _provider({"schemas": ["HNET"], "device": {"object_type": "HNET/network_device_40"}})
+    result = await _discover(keyed)
+    assert result.bindings[0].object_type == "jira.hnet.network_device_40"
+    assert not any("is stored as" in w for w in result.warnings)
+
+
+async def test_a_bare_type_name_suggests_its_schema_key(assets, monkeypatch):
+    monkeypatch.setitem(TYPES, "34", [*TYPES["34"], {"id": "41", "name": "Location-"}])
+    provider = _provider({"schemas": ["HNET"], "sites": [{"object_type": "Location-"}]})
+    result = await _discover(provider)
+    assert result.bindings[1].object_type == "jira.hnet.location"
+    assert (
+        "object type 'Location-' is stored as 'jira.hnet.location_41', but the name reads "
+        "another family; write 'HNET/location_41' in the config instead"
+    ) in result.warnings
+
+
+async def test_a_site_name_in_two_schemas_binds_neither(assets, monkeypatch):
+    monkeypatch.setitem(TYPES, "1", [*TYPES["1"], {"id": "5", "name": "Location"}])
+    provider = _provider({"device": {"object_type": "HNET/Network Device"}})
+    result = await _discover(provider)
+    assert [binding.target for binding in result.bindings] == ["device"]
+    assert any(
+        "site object type 'Location' matches jira.heg.location, jira.hnet.location" in w
+        for w in result.warnings
+    )
+
+
 async def test_a_binding_naming_a_missing_attribute_is_warned_about(assets):
     provider = _provider(
         {

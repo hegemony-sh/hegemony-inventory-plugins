@@ -24,7 +24,7 @@ from hegemony_inventory_sdk import ObjectTypeSpec, ProjectionBinding
 from .config import JiraDeviceBinding, JiraProviderConfig, JiraSiteBinding
 from .naming import family_id, slug
 
-__all__ = ["BindingPlan", "check_attribute_names", "plan_bindings"]
+__all__ = ["BindingPlan", "check_names", "plan_bindings"]
 
 #: ``field_map`` keys whose value is the name of a text attribute, and the binding key.
 _SECRET_REF_KEYS: Mapping[str, str] = {
@@ -148,6 +148,13 @@ def plan_bindings(config: JiraProviderConfig, *, object_types: Iterable[str]) ->
             warnings.append(
                 f"site object type {site.object_type!r} is not in the configured schemas."
             )
+        elif len(found) > 1:
+            warnings.append(
+                f"site object type {site.object_type!r} matches {', '.join(found)}; write it "
+                "as SCHEMAKEY/Type to pick one, or list each. None of them is projected until "
+                "it does."
+            )
+            continue
         for family in found:
             bound.add(family)
             bindings.append(_site_binding(site, family))
@@ -182,19 +189,19 @@ def _configured_names(config: JiraProviderConfig, binding: ProjectionBinding) ->
     return [name.strip() for name in names if name and name.strip()]
 
 
-def check_attribute_names(
+def check_names(
     config: JiraProviderConfig,
     bindings: Iterable[ProjectionBinding],
     specs: Mapping[str, ObjectTypeSpec],
 ) -> tuple[str, ...]:
-    """Warnings for configured attribute names that do not read the attribute meant.
+    """Warnings for configured type and attribute names that do not read the one meant.
 
     A binding is rebuilt from the config on every sync, without the attribute list, so
     it reads ``slug(name)``. When two names on one type make one key, the newer one's
     key carries its id, and its name would read the other attribute: discovery says so,
     and which key to write instead. A key may be written in place of a name.
     """
-    warnings: list[str] = []
+    warnings = list(_type_name_warnings(config, specs))
     for binding in bindings:
         spec = specs.get(binding.object_type)
         if spec is None:
@@ -216,3 +223,27 @@ def check_attribute_names(
             elif key not in properties:
                 warnings.append(f"{binding.object_type} has no attribute {name!r}")
     return tuple(warnings)
+
+
+def _type_name_warnings(
+    config: JiraProviderConfig, specs: Mapping[str, ObjectTypeSpec]
+) -> Iterable[str]:
+    """Type names whose family got its id appended, so the name picks another family."""
+    names = [config.device.object_type, *(site.object_type for site in config.sites)]
+    for name in names:
+        if not name or not name.strip():
+            continue
+        schema, sep, type_name = name.strip().rpartition("/")
+        picked = set(_matches(name, specs))
+        for family, spec in sorted(specs.items()):
+            _, schema_key, type_key = family.split(".", 2)
+            if spec.display_name.strip().casefold() != type_name.strip().casefold():
+                continue
+            if sep and schema_key != slug(schema):
+                continue
+            if family not in picked:
+                written = f"{schema.strip() if sep else schema_key.upper()}/{type_key}"
+                yield (
+                    f"object type {name!r} is stored as {family!r}, but the name reads "
+                    f"another family; write {written!r} in the config instead"
+                )
