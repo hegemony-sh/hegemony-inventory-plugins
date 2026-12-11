@@ -393,14 +393,21 @@ class InventoryProviderContract:
     async def test_read_failure_is_a_provider_error(self, broken_provider, secret_values):
         if broken_provider is None:
             pytest.skip("this provider declares no broken configuration")
+        # list_objects reaches the source for every provider: the SDK adapts it onto
+        # query_devices for one that answers for devices itself, and a projecting one
+        # (NetBox) serves the family directly, where query_devices would refuse
+        # without a request and the wrong credential would never be tried.
+        operation = "auto_sync_objects:device"
         with pytest.raises(InventoryProviderError) as raised:
-            await broken_provider.query_devices(
-                "", context=context(broken_provider, "auto_sync_devices")
+            await broken_provider.list_objects(
+                ResourceType.DEVICE.value, limit=1, context=context(broken_provider, operation)
             )
         envelope = raised.value.envelope
+        # not_supported() is MALFORMED_QUERY: a refusal made without asking the source.
+        assert envelope.code != ProviderErrorCode.MALFORMED_QUERY, envelope.message
         assert envelope.provider_id == broken_provider.id
         assert envelope.provider_type == broken_provider.provider_type
-        assert envelope.operation == "auto_sync_devices"
+        assert envelope.operation == operation
         self._assert_no_secret(envelope.to_dict(), secret_values)
         self._assert_no_secret(str(raised.value), secret_values)
 
