@@ -42,9 +42,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: integration-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}
-  # A newer commit supersedes a pull request's run; a run on main, the nightly or a
-  # manual run is a result of its own and must finish.
+  # A newer commit supersedes a pull request's run. A run on main, the nightly or a
+  # manual run is a result of its own, so each gets its own group: GitHub keeps only
+  # one pending run per group, and a shared group would drop queued pushes.
+  group: >-
+    integration-${{ github.event_name == 'pull_request'
+    && format('pr-{0}', github.event.pull_request.number)
+    || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
