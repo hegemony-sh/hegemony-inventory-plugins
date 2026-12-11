@@ -35,6 +35,7 @@ ships as opt-in wheels:
 | [`hegemony-inventory-git`](https://pypi.org/project/hegemony-inventory-git/) | [`plugins/inventory_git`](plugins/inventory_git) | Reads devices and sites from YAML files in a Git repository you already manage. |
 | [`hegemony-inventory-nautobot`](https://pypi.org/project/hegemony-inventory-nautobot/) | [`plugins/inventory_nautobot`](plugins/inventory_nautobot) | Reads devices, locations and other object families from a Nautobot instance over its REST API. |
 | [`hegemony-inventory-glpi`](https://pypi.org/project/hegemony-inventory-glpi/) | [`plugins/inventory_glpi`](plugins/inventory_glpi) | Reads network devices, locations and other object families from a GLPI instance over its REST API. |
+| [`hegemony-inventory-jira`](https://pypi.org/project/hegemony-inventory-jira/) | [`plugins/inventory_jira`](plugins/inventory_jira) | Reads the object types of Jira Assets schemas as object families, with devices and sites from the types you name. |
 
 Each release is one semver tag, `vX.Y.Z`, started by a maintainer. It bumps and
 publishes only the packages with a releasable change since the last release, and
@@ -82,7 +83,8 @@ new minor version (see [Contributing](CONTRIBUTING.md#releasing)).
 - Each package has its own README: [SDK](packages/inventory_sdk/README.md),
   [NetBox](plugins/inventory_netbox/README.md),
   [Nautobot](plugins/inventory_nautobot/README.md),
-  [GLPI](plugins/inventory_glpi/README.md) and
+  [GLPI](plugins/inventory_glpi/README.md),
+  [Jira Assets](plugins/inventory_jira/README.md) and
   [Git](plugins/inventory_git/README.md).
 
 ## Install From A Release

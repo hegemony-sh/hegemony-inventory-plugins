@@ -16,6 +16,7 @@ from __future__ import annotations
 import gzip
 import importlib
 import json
+import os
 import tracemalloc
 import zlib
 from pathlib import Path
@@ -155,6 +156,37 @@ async def test_request_json_still_wants_an_object(http):
     error = await _code(source, lambda request: httpx.Response(200, json=[1]))
     assert error.envelope.code == ProviderErrorCode.SCHEMA_VALIDATION_FAILED
     assert error.envelope.message == "Source response was not a JSON object"
+
+
+async def test_a_json_body_is_sent_and_sent_again_on_a_retry(http):
+    seen: list[httpx.Request] = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(503 if len(seen) == 1 else 200, json={"ok": True})
+
+    source, _ = _source(http)
+    async with _client(handler) as client:
+        answer = await source.request_json(
+            "/api/search", "op", client=client, method="POST", json_body={"q": "x"}
+        )
+    assert answer == {"ok": True}
+    assert [request.method for request in seen] == ["POST", "POST"]
+    assert all(json.loads(request.content) == {"q": "x"} for request in seen)
+    assert all(request.headers["Content-Type"] == "application/json" for request in seen)
+
+
+async def test_a_request_without_a_body_sends_none(http):
+    seen: list[httpx.Request] = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200, json={})
+
+    source, _ = _source(http)
+    await _get(source, handler)
+    assert seen[0].content == b""
+    assert "Content-Type" not in seen[0].headers
 
 
 async def test_a_request_can_go_without_the_token(http):
@@ -332,6 +364,27 @@ async def test_a_compressed_answer_is_capped_while_it_inflates(http):
     assert error.envelope.code == ProviderErrorCode.SCHEMA_VALIDATION_FAILED
     assert error.envelope.safe_details == {"max_response_bytes": 1 << 20}
     assert peak < 8_000_000, peak
+
+
+async def test_the_cap_binds_the_compressed_bytes_too(http):
+    """Without a Content-Length, a body larger on the wire than inflated is still capped."""
+    payload = json.dumps({"detail": os.urandom(4000).hex()}).encode()
+    body = gzip.compress(payload, compresslevel=0)
+    cap = len(payload) + 5
+    assert len(payload) < cap < len(body)
+
+    def handler(request):
+        return httpx.Response(
+            200, content=_raw(body, chunk=512), headers={"Content-Encoding": "gzip"}
+        )
+
+    source, _ = _source(http, max_bytes=cap)
+    error = await _code(source, handler)
+    assert error.envelope.code == ProviderErrorCode.SCHEMA_VALIDATION_FAILED
+    assert error.envelope.safe_details == {"max_response_bytes": cap}
+    # Below both limits, it is read.
+    roomy, _ = _source(http, max_bytes=len(body))
+    assert await _get(roomy, handler) == json.loads(payload)
 
 
 async def test_empty_compressed_blocks_are_not_kept(http):

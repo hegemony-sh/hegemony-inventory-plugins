@@ -84,6 +84,20 @@ tasks:
     cmds:
       - uv run python scripts/run_glpi_integration.py --glpi-image {{.GLPI_IMAGE}} --mariadb-image {{.MARIADB_IMAGE}} -- {{.CLI_ARGS}}
 
+  test:integration:jira:
+    desc: "Run the Jira Assets integration tests against a Jira Cloud site; only reads it. Needs JIRA_URL, JIRA_EMAIL and JIRA_API_TOKEN in the environment"
+    requires:
+      vars: [JIRA_URL, JIRA_EMAIL, JIRA_API_TOKEN]
+    cmds:
+      - uv run pytest tests/integration/test_jira_contract.py -m integration -v --tb=short --no-cov {{.CLI_ARGS}}
+
+  test:integration:jira:seed:
+    desc: "Create the synthetic data the Jira Assets tests read, where it is missing (schema HNET by default). Needs JIRA_URL, JIRA_EMAIL and JIRA_API_TOKEN"
+    requires:
+      vars: [JIRA_URL, JIRA_EMAIL, JIRA_API_TOKEN]
+    cmds:
+      - uv run python -m tests.integration.jira_seed
+
   test:verbose:
     desc: Run Python tests with verbose output
     cmds:

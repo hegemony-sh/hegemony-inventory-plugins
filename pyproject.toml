@@ -37,6 +37,7 @@ members = [
     "plugins/inventory_git",
     "plugins/inventory_nautobot",
     "plugins/inventory_glpi",
+    "plugins/inventory_jira",
 ]
 
 [tool.uv.sources]
@@ -45,6 +46,7 @@ hegemony-inventory-netbox = { workspace = true }
 hegemony-inventory-git = { workspace = true }
 hegemony-inventory-nautobot = { workspace = true }
 hegemony-inventory-glpi = { workspace = true }
+hegemony-inventory-jira = { workspace = true }
 
 [tool.ruff]
 target-version = "py311"
@@ -71,6 +73,7 @@ known-first-party = [
     "hegemony_inventory_git",
     "hegemony_inventory_nautobot",
     "hegemony_inventory_glpi",
+    "hegemony_inventory_jira",
 ]
 
 [tool.ruff.format]

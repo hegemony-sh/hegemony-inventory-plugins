@@ -1,0 +1,85 @@
+# SPDX-FileCopyrightText: 2026 Rexonix s.r.o.
+# SPDX-FileContributor: Jakub Trávník <jakub.travnik@gmail.com>
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+name: Integration (Jira Assets)
+
+# The Jira Assets provider against a real Jira Cloud site, through the shared provider
+# contract (tests/integration/test_jira_contract.py). Jira Cloud cannot run in a
+# container, so the synthetic data lives in the site, put there once by
+# tests/integration/jira_seed.py; a run only reads it.
+#
+# The credentials live in the `integration-saas` environment, which only `main` may
+# use, so a pull request's code never sees them. So this runs on `main` only: nightly
+# and by hand. Until the secrets are set the job skips with a notice.
+
+on:
+  schedule:
+    - cron: "43 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: integration-jira
+  cancel-in-progress: false
+
+env:
+  PYTHON_VERSION: "3.14"
+
+jobs:
+  jira:
+    name: Jira Assets (cloud)
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: integration-saas
+    env:
+      UV_PYTHON: "3.14"
+      JIRA_URL: ${{ vars.JIRA_URL || 'https://hegemony-team.atlassian.net' }}
+      JIRA_SCHEMA_KEY: ${{ vars.JIRA_SCHEMA_KEY || 'HNET' }}
+    steps:
+      - name: Check the account is configured
+        id: configured
+        env:
+          JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+        run: |
+          if [ -z "$JIRA_EMAIL" ] || [ -z "$JIRA_API_TOKEN" ]; then
+            echo "::notice::Jira Assets tests skipped: set the JIRA_EMAIL and JIRA_API_TOKEN secrets in the integration-saas environment"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        if: steps.configured.outputs.ready == 'true'
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        if: steps.configured.outputs.ready == 'true'
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install uv
+        if: steps.configured.outputs.ready == 'true'
+        uses: astral-sh/setup-uv@5a095e7a2014a4212f075830d4f7277575a9d098 # v7
+        with:
+          version: "0.9.28"
+
+      - name: Install dependencies
+        if: steps.configured.outputs.ready == 'true'
+        run: uv sync --frozen --all-packages
+
+      - name: Run integration tests
+        if: steps.configured.outputs.ready == 'true'
+        env:
+          JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+        run: >-
+          uv run pytest tests/integration/test_jira_contract.py
+          -m integration -v --tb=short --no-cov

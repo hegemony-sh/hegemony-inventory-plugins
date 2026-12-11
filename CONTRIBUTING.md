@@ -220,6 +220,42 @@ GLPI installs itself on its first start, which takes a minute or two. Pass
 `MARIADB_IMAGE=...` to pull MariaDB from another registry. To leave the containers
 running afterwards for a look, run the script itself with `--keep`.
 
+### Jira Assets integration tests
+
+[`tests/integration/test_jira_contract.py`](tests/integration/test_jira_contract.py)
+runs the Jira Assets provider through the same shared contract against a real Jira
+Cloud site. Jira Cloud cannot run in a container, so the data lives in the site: a
+schema (`HNET` by default) with six object types and 82 synthetic objects, made once
+by [`tests/integration/jira_seed.py`](tests/integration/jira_seed.py). A test run
+only reads it. A plain `uv run pytest` skips these tests.
+
+The [Integration (Jira Assets) workflow](.github/workflows/integration-jira.yml) runs
+them nightly and by hand, on `main` only, because its credentials (`JIRA_EMAIL` and
+`JIRA_API_TOKEN`) live in the `integration-saas` environment, which pull requests
+cannot use. The variables `JIRA_URL` and `JIRA_SCHEMA_KEY` there point it at another
+site or schema.
+
+Locally, with an Atlassian account's email and [API
+token](https://id.atlassian.com/manage-profile/security/api-tokens) (a token without
+scopes) in the environment. The seed creates the schema, its object types, attributes
+and objects, so run it once with an account that is an Assets administrator, or a
+manager of an existing `HNET` schema. The contract tests only read: an account with
+the **Object schema users** role on the seeded schema is enough for them.
+
+```bash
+export JIRA_URL=https://example.atlassian.net JIRA_EMAIL=you@example.com JIRA_API_TOKEN=...
+```
+
+```bash
+task test:integration:jira:seed
+```
+
+```bash
+task test:integration:jira
+```
+
+The seed task is needed once per site; it creates only what is missing.
+
 ## Commit messages and pull requests
 
 Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/),
