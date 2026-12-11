@@ -453,7 +453,7 @@ OBJECT_TYPES: tuple[NautobotObjectType, ...] = (
         plural="IP Addresses",
         description="IP addresses, in their namespace.",
         name_field="address",
-        columns=("address", "status", "namespace", "dns_name", "tenant"),
+        columns=("address", "status", "parent", "dns_name", "tenant"),
         search_fields=("address", "dns_name", "description"),
         attributes={
             "address": _text("address"),
@@ -463,7 +463,6 @@ OBJECT_TYPES: tuple[NautobotObjectType, ...] = (
             "type": _text("type"),
             "status": _text("status.name"),
             "role": _text("role.name"),
-            "namespace": _text("namespace.name"),
             "parent": _text("parent.prefix"),
             "tenant": _text("tenant.name"),
             "dns_name": _text("dns_name"),
@@ -471,7 +470,9 @@ OBJECT_TYPES: tuple[NautobotObjectType, ...] = (
             **_TAGGED,
         },
         relationships=(
-            _rel("namespace", "namespace", "namespace.id"),
+            # Through the parent prefix: on Nautobot 2.4 an address's own `namespace`
+            # is write-only, and on 3.x it is a bare reference without a name.
+            _rel("namespace", "namespace", "parent.namespace.id"),
             _rel("parent", "prefix", "parent.id"),
             _rel("tenant", "tenant", "tenant.id"),
         ),

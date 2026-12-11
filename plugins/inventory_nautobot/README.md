@@ -157,7 +157,8 @@ Interfaces (`nautobot.interface`, `nautobot.vm_interface`) are the exception: Na
 interface endpoints refuse a `last_updated` filter, so those two families carry no
 marker and every sync reads them in full.
 
-**Paging.** Every listing asks for `sort=created&sort=id`. Nautobot pages by offset, and
+**Paging.** Every listing asks for `sort=created,id` (one parameter: Nautobot reads
+only the last `sort` it is given). Nautobot pages by offset, and
 its ids are random UUIDs, so ordering by id would let a record inserted during a listing
 land on a page already read and shift a record onto the next page twice. `created` only
 grows, so an insert lands on the last page; `id` orders the records one migration

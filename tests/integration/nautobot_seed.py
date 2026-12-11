@@ -68,6 +68,7 @@ class Seeded:
     vlans: dict[str, str] = field(default_factory=dict)
     prefixes: dict[str, str] = field(default_factory=dict)
     tenant: str = ""
+    namespace: str = ""
     manufacturer: str = ""
     device_type: str = ""
     role: str = ""
@@ -79,6 +80,7 @@ def seed_contract_data(api: httpx.Client) -> Seeded:
     seeded = Seeded()
     active = find(api, "extras/statuses/", name="Active")["id"]
     namespace = find(api, "ipam/namespaces/", name="Global")["id"]
+    seeded.namespace = namespace
 
     region = create(api, "dcim/location-types/", {"name": "Region", "nestable": True})
     site = create(

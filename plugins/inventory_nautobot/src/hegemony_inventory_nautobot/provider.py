@@ -45,8 +45,9 @@ _DEPTH = "1"
 #: The order every listing asks for. Nautobot keys objects by random UUIDs, so ordering
 #: by id alone would scatter a record inserted mid-listing across pages; ``created`` only
 #: grows, so a concurrent insert lands on the last page, and ``id`` breaks the ties that
-#: objects created by one migration share.
-_ORDERING = (("sort", "created"), ("sort", "id"))
+#: objects created by one migration share. Both go in one comma-separated ``sort``:
+#: Nautobot (through Django REST framework) reads only the last ``sort`` parameter.
+_ORDERING = (("sort", "created,id"),)
 
 
 def _query_to_expr(query: Mapping[str, Any] | None) -> str:

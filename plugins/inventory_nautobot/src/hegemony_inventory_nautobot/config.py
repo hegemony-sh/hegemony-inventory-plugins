@@ -12,7 +12,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator, model_validator
 
-from hegemony_inventory_sdk import MaintenanceState, validate_object_type_id
+from hegemony_inventory_sdk import MaintenanceState
 
 # Nautobot's default device statuses -> the platform's MaintenanceState. Nautobot
 # statuses are records with a free-form name, so keys are compared in lower case.
@@ -100,20 +100,25 @@ class NautobotInventoryFilter(BaseModel):
     def validate_queries(
         cls, value: dict[str, list[NautobotFilterRule]]
     ) -> dict[str, list[NautobotFilterRule]]:
+        # Imported here: the catalogue reads this module's defaults.
+        from .catalogue import BY_ID
+
         normalized: dict[str, list[NautobotFilterRule]] = {}
         invalid: list[str] = []
         for object_type, rules in value.items():
             key = str(object_type).strip()
-            try:
-                validate_object_type_id(key)
-            except ValueError:
+            # A key naming no family would scope nothing, and the read would widen to
+            # everything without a word: refused, as a misspelled field is.
+            if key not in BY_ID:
                 invalid.append(key)
                 continue
             if rules:
                 normalized[key] = rules
         if invalid:
             raise ValueError(
-                f"filter queries have invalid object type id(s): {', '.join(sorted(invalid))}"
+                "filter queries name object types this provider does not serve: "
+                f"{', '.join(sorted(invalid))} (ids start with 'nautobot.', "
+                "for example 'nautobot.device')"
             )
         return normalized
 

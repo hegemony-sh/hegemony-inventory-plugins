@@ -161,6 +161,19 @@ def test_bad_config_is_refused(config):
         NautobotProviderConfig.model_validate(config)
 
 
+@pytest.mark.parametrize("key", ["device", "nautobot.devices", "netbox.device"])
+def test_a_filter_key_naming_no_family_is_refused(key):
+    """Otherwise the rules would be ignored and the read would widen to everything."""
+    with pytest.raises(ValidationError, match="nautobot.device"):
+        NautobotProviderConfig.model_validate(
+            {
+                "url": URL,
+                "token_ref": TOKEN_REF,
+                "inventory_filter": {"queries": {key: [{"field": "tags", "value": "x"}]}},
+            }
+        )
+
+
 def test_status_map_keys_are_lower_cased():
     config = NautobotProviderConfig.model_validate(
         {"url": URL, "token_ref": TOKEN_REF, "status_map": {"Active": "active"}}
@@ -178,7 +191,7 @@ async def test_list_reads_at_depth_one_in_a_stable_order(nautobot):
     query = nautobot.query()
     assert query["depth"] == ["1"]
     assert query["limit"] == ["50"]
-    assert query["sort"] == ["created", "id"]
+    assert query["sort"] == ["created,id"]
     assert nautobot.requests[0].headers["Authorization"] == "Token nautobot-token"
     assert obj.object_type == "nautobot.device"
     assert obj.external_id == DEVICE_ID
@@ -427,3 +440,29 @@ async def test_interfaces_have_no_delta_filter_and_are_read_in_full(nautobot):
     ]
     assert "last_updated__gte" not in nautobot.query()
     assert "marker" not in pages[0][0].source_version
+
+
+async def test_an_address_links_to_its_namespace_through_its_parent(nautobot):
+    """Nautobot 2.4 serves an address's own namespace write-only, so it is never read."""
+    namespace = "9d1c2b3a-4e5f-4a6b-8c7d-0e1f2a3b4c5d"
+    nautobot.routes["/api/ipam/ip-addresses/"] = {
+        "results": [
+            {
+                "id": DEVICE_ID,
+                "address": "10.0.0.1/32",
+                "display": "10.0.0.1/32",
+                "parent": {
+                    "id": LOCATION_ID,
+                    "prefix": "10.0.0.0/16",
+                    "namespace": {"id": namespace, "object_type": "ipam.namespace"},
+                },
+            }
+        ],
+        "next": None,
+    }
+    [obj] = await _provider().list_objects("nautobot.ip_address", context=_ctx())
+    edges = {edge.rel: edge for edge in obj.relationships}
+    assert edges["namespace"].target_object_type == "nautobot.namespace"
+    assert edges["namespace"].target_external_id == namespace
+    assert edges["parent"].target_external_id == LOCATION_ID
+    assert obj.attributes["parent"] == "10.0.0.0/16"

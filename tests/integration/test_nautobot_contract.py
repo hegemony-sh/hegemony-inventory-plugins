@@ -174,3 +174,15 @@ class TestNautobotProviderContract(InventoryProviderContract):
         assert attributes["location"] == "Amsterdam DC"
         assert attributes["tenant"] == "Contract"
         assert attributes["primary_ip4"] == "10.0.0.1/32"
+
+    async def test_addresses_link_to_their_namespace(self, seeded):
+        """Read through the parent prefix, the one shape 2.4 and 3.x both serve."""
+        provider = nautobot_provider(PROVIDER_ID)
+        objects = await provider.list_objects(
+            "nautobot.ip_address", context=context(provider, "preview")
+        )
+        assert {o.external_id for o in objects} == set(seeded.ip_ids)
+        for obj in objects:
+            edges = {edge.rel: edge.target_external_id for edge in obj.relationships}
+            assert edges["namespace"] == seeded.namespace, obj.name
+            assert edges["parent"] == seeded.prefixes["10.0.0.0/16"], obj.name
