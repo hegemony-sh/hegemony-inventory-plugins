@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.0 (2026-12-11)
+
+### Bug fixes
+
+- cap the bytes read off the wire, not only the inflated ones (981cb0f)
+
+
 ## 0.8.0 (2026-12-11)
 
 ### Bug fixes

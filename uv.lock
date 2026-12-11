@@ -263,7 +263,7 @@ requires-dist = [
 
 [[package]]
 name = "hegemony-inventory-glpi"
-version = "0.8.0"
+version = "0.9.0"
 source = { editable = "plugins/inventory_glpi" }
 dependencies = [
     { name = "hegemony-inventory-sdk" },
@@ -278,7 +278,7 @@ requires-dist = [
 
 [[package]]
 name = "hegemony-inventory-jira"
-version = "0.8.0"
+version = "0.9.0"
 source = { editable = "plugins/inventory_jira" }
 dependencies = [
     { name = "hegemony-inventory-sdk" },
@@ -293,7 +293,7 @@ requires-dist = [
 
 [[package]]
 name = "hegemony-inventory-nautobot"
-version = "0.8.0"
+version = "0.9.0"
 source = { editable = "plugins/inventory_nautobot" }
 dependencies = [
     { name = "hegemony-inventory-sdk" },
@@ -308,7 +308,7 @@ requires-dist = [
 
 [[package]]
 name = "hegemony-inventory-netbox"
-version = "0.8.0"
+version = "0.9.0"
 source = { editable = "plugins/inventory_netbox" }
 dependencies = [
     { name = "hegemony-inventory-sdk" },

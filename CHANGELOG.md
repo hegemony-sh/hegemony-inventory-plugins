@@ -1,3 +1,32 @@
+## [0.9.0](https://github.com/hegemony-sh/hegemony-inventory-plugins/compare/v0.8.0...v0.9.0) (2026-12-11)
+
+### Features
+
+* **jira:** add a Jira Assets inventory provider ([ffecde5](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/ffecde5a947afe56d833b03b6b439e70d2ca7e67))
+
+### Bug Fixes
+
+* **http:** cap the bytes read off the wire, not only the inflated ones ([981cb0f](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/981cb0f540cd0773a067b860b882aa4f13c31362))
+* **jira:** address review findings on paging, names and the seeder ([8503181](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/850318137038a14261c5fc929059cda26c62d56a))
+* **jira:** fail discovery when a filter names a family it did not find ([aa82c22](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/aa82c228e157f807c7ab4973498cb03a3d4824fb))
+* **jira:** keep collision retry keys within the length limit ([e0c63d0](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/e0c63d0fbd8fd6b90ea6825638195336ce550e3a))
+* **jira:** make every collision retry try a new key ([0b87816](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/0b878169ba4e2c4ab15a7b49e05602c45e17972f))
+* **jira:** page by object id so a deletion cannot skip an object ([42bbed3](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/42bbed3511be2d185363683e7fbfdb941829991f))
+* **jira:** refuse ambiguous site names and warn on type key clashes ([742eb35](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/742eb35a99f388a74000e07f106f51be584632b2))
+* **jira:** warn when a binding names an attribute that reads another key ([f7b6e99](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/f7b6e992cbf64a09055f4453b9cb7db2f765344c))
+
+
+### Package versions at this tag
+
+| Package | Version | Published by this release |
+| --- | --- | --- |
+| `hegemony-inventory-sdk` | 0.6.3 |  |
+| `hegemony-inventory-netbox` | 0.9.0 | yes |
+| `hegemony-inventory-git` | 0.6.3 |  |
+| `hegemony-inventory-nautobot` | 0.9.0 | yes |
+| `hegemony-inventory-glpi` | 0.9.0 | yes |
+| `hegemony-inventory-jira` | 0.9.0 | yes |
+
 ## [0.8.0](https://github.com/hegemony-sh/hegemony-inventory-plugins/compare/v0.7.0...v0.8.0) (2026-12-11)
 
 ### Features
