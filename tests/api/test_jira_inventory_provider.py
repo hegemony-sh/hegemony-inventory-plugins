@@ -895,6 +895,25 @@ async def test_a_total_of_1000_without_flags_reads_until_a_short_page(assets):
     assert len(found) == 1205
 
 
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"objectTypeAttributeId": "13", "objectAttributeValues": None},
+        {"objectTypeAttributeId": "13"},
+        {"objectTypeAttributeId": "13", "objectAttributeValues": []},
+    ],
+    ids=["null", "absent", "empty"],
+)
+async def test_null_absent_or_empty_values_leave_the_attribute_unset(assets, entry):
+    """JSON null, like a missing key or an empty list, says the attribute holds nothing."""
+    mapping = await _mapping()
+    assets.objects["15"] = [_device(1, attributes=[entry])]
+    [found] = await _provider().list_objects(
+        "jira.hnet.network_device", context=_ctx(object_mapping=mapping)
+    )
+    assert found.attributes["hostname"] is None
+
+
 async def test_attribute_values_that_are_not_a_list_are_a_schema_error(assets):
     mapping = await _mapping()
     assets.objects["15"] = [

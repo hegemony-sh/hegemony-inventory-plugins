@@ -228,6 +228,8 @@ def _record(item: Mapping[str, Any], attributes: Iterable[_Attribute]) -> dict[s
         attribute = by_id.get(str(_digits(entry.get("objectTypeAttributeId"))))
         if attribute is None:
             continue
+        # null, like a missing key or [], is an attribute holding nothing: Assets has no
+        # other way to say so, and refusing it would fail a sync over an empty field.
         listed = entry.get("objectAttributeValues")
         if listed is not None and not isinstance(listed, list):
             raise _MalformedRecord(attribute.key)
