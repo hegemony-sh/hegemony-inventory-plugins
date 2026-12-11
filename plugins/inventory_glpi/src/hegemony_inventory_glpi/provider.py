@@ -156,6 +156,24 @@ class _Session:
         )
 
 
+def _search_text_matches(search_text: str, text: str) -> bool:
+    """Whether GLPI's ``searchText`` (as ``GlpiFilterRule.search_text`` builds it) matches.
+
+    The value is literal (a rule refuses ``%``, and GLPI escapes ``_``); ``^`` and ``$``
+    anchor it, and GLPI compares without regard to case.
+    """
+    starts, ends = search_text.startswith("^"), search_text.endswith("$")
+    value = search_text[1 if starts else 0 : -1 if ends else None].casefold()
+    text = text.casefold()
+    if starts and ends:
+        return text == value
+    if starts:
+        return text.startswith(value)
+    if ends:
+        return text.endswith(value)
+    return value in text
+
+
 class GlpiInventoryProvider(InventoryProvider):
     provider_type = "glpi"
     capabilities = frozenset({Capability.READ, Capability.QUERY, Capability.DISCOVER})
@@ -513,9 +531,15 @@ class GlpiInventoryProvider(InventoryProvider):
         if not identifier.isascii() or not identifier.isdigit():
             raise self._not_found(object_type, identifier, context.operation)
         search = self._search(family, None, context.operation)
+        number = str(int(identifier))
+        # The id column takes one searchText, so a configured id rule is checked here
+        # before the requested id replaces it; otherwise the rule would be lost.
+        scope = search.get("id")
+        if scope is not None and not _search_text_matches(scope, number):
+            raise self._not_found(object_type, identifier, context.operation, scoped=True)
         async with self._session(context.operation) as session:
             if search:
-                search = {**search, "id": f"^{int(identifier)}$"}
+                search = {**search, "id": f"^{number}$"}
                 response = await session.get(
                     self._list_path(family, search, 0, 1), context.operation
                 )
@@ -523,7 +547,7 @@ class GlpiInventoryProvider(InventoryProvider):
                 if not rows:
                     raise self._not_found(object_type, identifier, context.operation, scoped=True)
                 return self._describe(family, self._prepare(family, rows[0]))
-            path = f"{family.endpoint}/{quote(str(int(identifier)), safe='')}"
+            path = f"{family.endpoint}/{quote(number, safe='')}"
             response = await session.get(
                 f"{path}?{urlencode(self._params(family))}", context.operation
             )

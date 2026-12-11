@@ -554,6 +554,36 @@ async def test_get_object_in_a_scoped_family_goes_through_the_filters(glpi):
     assert "within this provider's filters" in raised.value.envelope.message
 
 
+@pytest.mark.parametrize(
+    ("lookup", "value", "inside", "outside"),
+    [
+        ("exact", "7", "7", "8"),
+        ("starts_with", "1", "12", "21"),
+        ("ends_with", "1", "21", "12"),
+        ("contains", "2", "123", "13"),
+    ],
+)
+async def test_a_configured_id_rule_still_scopes_a_single_read(
+    glpi, lookup, value, inside, outside
+):
+    provider = _provider(
+        {
+            "inventory_filter": {
+                "queries": {"glpi.location": [{"field": "id", "lookup": lookup, "value": value}]}
+            }
+        }
+    )
+    with pytest.raises(InventoryProviderError) as raised:
+        await provider.get_object("glpi.location", outside, context=_ctx())
+    assert raised.value.envelope.code == ProviderErrorCode.NOT_FOUND
+    assert "within this provider's filters" in raised.value.envelope.message
+    assert glpi.requests == []
+    glpi.routes[f"{API}/Location"] = _rows([{"id": int(inside), "name": "Amsterdam DC"}])
+    obj = await provider.get_object("glpi.location", inside, context=_ctx())
+    assert obj.external_id == inside
+    assert glpi.query()["searchText[id]"] == [f"^{inside}$"]
+
+
 @pytest.mark.parametrize("external_id", ["", "abc", "-1", "1.0", "../x", "٣"])
 async def test_an_id_that_is_not_a_number_is_not_found_without_asking(glpi, external_id):
     with pytest.raises(InventoryProviderError) as raised:
