@@ -77,7 +77,7 @@ class TestNetBoxProviderContract(InventoryProviderContract):
         return expected_inventory(seeded)
 
     @pytest.fixture
-    def broken_provider(self, seeded) -> NetBoxInventoryProvider:
+    def broken_provider(self) -> NetBoxInventoryProvider:
         # A token NetBox never issued, shaped like the real one so the same auth
         # scheme is tried.
         wrong = (
