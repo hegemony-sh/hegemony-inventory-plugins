@@ -130,9 +130,118 @@ async def test_reads_json_with_token_and_extra_headers(http):
     assert str(seen[0].url) == f"{BASE}/api/x/"
 
 
+async def test_request_reads_any_json_shape_with_its_headers(http):
+    seen: list[httpx.Request] = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200, json=[{"id": 1}], headers={"Content-Range": "0-0/1"})
+
+    source, _ = _source(http, extra_headers=(("Accept", "application/json"),))
+    async with _client(handler) as client:
+        response = await source.request(
+            "/api/x/", "op", client=client, headers={"Session-Token": "abc", "Accept": "*/*"}
+        )
+    assert response.data == [{"id": 1}]
+    assert response.headers["content-range"] == "0-0/1"
+    assert seen[0].headers["Session-Token"] == "abc"
+    # A request's own headers come last, so they win over the provider's.
+    assert seen[0].headers["Accept"] == "*/*"
+
+
+async def test_request_json_still_wants_an_object(http):
+    source, _ = _source(http)
+    error = await _code(source, lambda request: httpx.Response(200, json=[1]))
+    assert error.envelope.code == ProviderErrorCode.SCHEMA_VALIDATION_FAILED
+    assert error.envelope.message == "Source response was not a JSON object"
+
+
+async def test_a_request_can_go_without_the_token(http):
+    seen: list[httpx.Request] = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200, json={})
+
+    source, calls = _source(http)
+    async with _client(handler) as client:
+        await source.request("/api/x/", "op", client=client, send_token=False)
+    assert "Authorization" not in seen[0].headers
+    assert calls["resolve"] == 0
+
+
+async def test_secrets_sent_in_headers_are_masked_like_the_token(http):
+    session = "session-secret-0123456789"
+
+    def handler(request):
+        return httpx.Response(401, json={"detail": f"bad {session} and {TOKEN}"})
+
+    source, _ = _source(http)
+    with pytest.raises(InventoryProviderError) as raised:
+        async with _client(handler) as client:
+            await source.request(
+                "/api/x/",
+                "op",
+                client=client,
+                headers={"Session-Token": session},
+                secrets=(session,),
+            )
+    assert raised.value.envelope.safe_details["source_detail"] == "bad *** and ***"
+
+
+async def test_a_detail_reader_picks_the_reason_out_of_the_body(http):
+    def handler(request):
+        return httpx.Response(401, json=["ERROR_LOGIN", "user token seems invalid"])
+
+    source, _ = _source(http, detail_reader=lambda body: ": ".join(body))
+    error = await _code(source, handler)
+    assert error.envelope.safe_details["source_detail"] == ("ERROR_LOGIN: user token seems invalid")
+    # A reader that cannot read this body gives no reason rather than an error.
+    source, _ = _source(http, detail_reader=lambda body: body["detail"])
+    error = await _code(source, handler)
+    assert error.envelope.code == ProviderErrorCode.AUTH_FAILED
+    assert "source_detail" not in error.envelope.safe_details
+
+
+async def test_a_400_that_names_a_refused_credential_is_an_auth_failure(http):
+    def handler(request):
+        code = request.url.params["code"]
+        return httpx.Response(400, json=[code, f"echo {TOKEN}"])
+
+    source, calls = _source(
+        http,
+        detail_reader=lambda body: " ".join(body),
+        auth_refusal_details=("ERROR_WRONG_APP_TOKEN",),
+    )
+    error = await _code(source, handler, "/api/x/?code=ERROR_WRONG_APP_TOKEN_PARAMETER")
+    assert error.envelope.code == ProviderErrorCode.AUTH_FAILED
+    assert error.envelope.safe_details == {
+        "status_code": 400,
+        "source_detail": "ERROR_WRONG_APP_TOKEN_PARAMETER echo ***",
+    }
+    # Any other 400 is a refused query, and its reason stays private.
+    error = await _code(source, handler, "/api/x/?code=ERROR_FIELD_NOT_FOUND")
+    assert error.envelope.code == ProviderErrorCode.MALFORMED_QUERY
+    assert error.envelope.safe_details == {"status_code": 400}
+    assert "ERROR_FIELD" not in error.envelope.message
+    # The refused credential was forgotten, so the next request resolved it again.
+    assert calls["resolve"] == 2
+
+
+async def test_a_400_is_private_when_no_credential_refusal_is_configured(http):
+    def handler(request):
+        return httpx.Response(400, json={"detail": "ERROR_WRONG_APP_TOKEN"})
+
+    source, _ = _source(http)
+    error = await _code(source, handler)
+    assert error.envelope.code == ProviderErrorCode.MALFORMED_QUERY
+    assert error.envelope.safe_details == {"status_code": 400}
+
+
 def test_a_token_stored_with_its_scheme_is_sent_as_it_is(http):
     source, _ = _source(http, auth_schemes=("Bearer", "Token"))
     assert source.authorization_values("Token abcdef") == ["Token abcdef"]
+    assert source.authorization_values("user_token abcdef") == ["user_token abcdef"]
     assert source.authorization_values("abc") == ["Bearer abc", "Token abc"]
     assert source.authorization_values(None) == [None]
     assert source.authorization_values("  ") == [None]
