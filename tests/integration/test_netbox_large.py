@@ -39,6 +39,9 @@ pytestmark = pytest.mark.integration
 
 PROVIDER_ID = "netbox:large"
 DEVICES = int(os.environ.get("NETBOX_LARGE_DEVICES", "2000"))
+# Below this the paging checks stop meaning anything: the page-limit test needs more
+# than two pages of 100, and the streaming test eight pages of 50.
+MIN_DEVICES = 400
 CHUNK = 250
 # Generous: a sync of the default 2,000 devices takes a few seconds on a CI runner.
 # The budget is there to catch a read that went quadratic, not to benchmark.
@@ -53,6 +56,12 @@ def _address(index: int) -> str:
 @pytest.fixture(scope="module")
 def bulk() -> Iterator[dict[str, list[int]]]:
     """``DEVICES`` devices at one site, created in bulk through the REST API."""
+    if DEVICES < MIN_DEVICES:
+        pytest.fail(
+            f"NETBOX_LARGE_DEVICES={DEVICES} is below {MIN_DEVICES}: too few pages for the "
+            "paging and streaming checks",
+            pytrace=False,
+        )
     started = time.monotonic()
     made: dict[str, list[int]] = {"devices": [], "ips": []}
     with netbox_seed.client() as api:

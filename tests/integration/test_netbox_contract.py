@@ -92,6 +92,10 @@ class TestNetBoxProviderContract(InventoryProviderContract):
         return expected_inventory(seeded)
 
     @pytest.fixture
+    def delta_exact(self) -> bool:
+        return True  # make_provider has no grace window
+
+    @pytest.fixture
     def broken_provider(self) -> NetBoxInventoryProvider:
         return netbox_provider(PROVIDER_ID, token=WRONG_TOKEN)
 

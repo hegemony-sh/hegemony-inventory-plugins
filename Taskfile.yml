@@ -58,11 +58,13 @@ tasks:
       - uv run pytest -v --tb=short -m "not integration" --cov --cov-report=term
 
   test:integration:netbox:
-    desc: "Run the NetBox integration tests against a NetBox source checkout. Usage: task test:integration:netbox NETBOX=~/src/netbox NETBOX_PYTHON=~/src/netbox-venv/bin/python"
+    desc: "Run the NetBox integration tests against a NetBox source checkout; EMPTIES database DB. Usage: task test:integration:netbox NETBOX=~/src/netbox NETBOX_PYTHON=~/src/netbox-venv/bin/python DB=netbox_it"
     requires:
-      vars: [NETBOX, NETBOX_PYTHON]
+      vars: [NETBOX, NETBOX_PYTHON, DB]
+    env:
+      DB_NAME: "{{.DB}}"
     cmds:
-      - uv run python scripts/run_netbox_integration.py --netbox {{.NETBOX}} --netbox-python {{.NETBOX_PYTHON}} -- {{.CLI_ARGS}}
+      - uv run python scripts/run_netbox_integration.py --netbox {{.NETBOX}} --netbox-python {{.NETBOX_PYTHON}} --empty-database {{.DB}} -- {{.CLI_ARGS}}
 
   test:verbose:
     desc: Run Python tests with verbose output

@@ -33,6 +33,8 @@ A subclass provides these fixtures:
   a missing path), for the failure flows; return ``None`` to skip them
 - ``secret_values`` (optional): strings that must never appear in anything the
   provider returns, such as the token it authenticates with
+- ``delta_exact`` (optional): ``True`` when ``make_provider`` reads deltas with no
+  grace window, so a delta read must also leave out records older than ``since``
 
 Tests that only make sense for one provider stay in that provider's module.
 """
@@ -368,6 +370,12 @@ class InventoryProviderContract:
     def secret_values(self) -> tuple[str, ...]:
         return ()
 
+    @pytest.fixture
+    def delta_exact(self) -> bool:
+        # A grace window re-reads records just before ``since`` on purpose, so by default
+        # only the boundary and the upper bound are checked.
+        return False
+
     # -- Connection test --
 
     async def test_connection_succeeds(self, make_provider):
@@ -624,8 +632,14 @@ class InventoryProviderContract:
 
     # -- Delta reads --
 
-    async def test_delta_read_returns_records_at_or_after_the_marker(self, make_provider):
-        """A DELTA provider stamps markers, and honours ``since`` at the boundary."""
+    async def test_delta_read_returns_records_at_or_after_the_marker(
+        self, make_provider, delta_exact
+    ):
+        """A DELTA provider stamps markers, and honours ``since`` at the boundary.
+
+        With ``delta_exact`` it must also leave out what is older: a provider that ignores
+        ``since`` and returns the whole family fails here, not only in a large test.
+        """
         provider = make_provider()
         if Capability.DELTA not in provider.capabilities:
             pytest.skip("provider does not declare DELTA")
@@ -656,6 +670,9 @@ class InventoryProviderContract:
             got = {o.external_id for o in delta}
             assert at_newest <= got, f"{object_type}: a record at the marker was skipped"
             assert got <= {o.external_id for o in objects}, object_type
+            if delta_exact:
+                older = {eid for eid, marker in marked.items() if marker < newest}
+                assert not got & older, f"{object_type}: records before the marker came back"
             checked += 1
         assert checked, "a DELTA provider stamped no descriptor with a marker"
 

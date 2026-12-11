@@ -19,12 +19,16 @@ whatever the outcome. CI and ``task test:integration:netbox`` both call it, so a
 on a laptop is the run CI does.
 
     uv run python scripts/run_netbox_integration.py \\
-        --netbox ~/src/netbox --netbox-python ~/src/netbox-venv/bin/python
+        --netbox ~/src/netbox --netbox-python ~/src/netbox-venv/bin/python \\
+        --empty-database netbox_it
 
 Database and Redis settings come from ``DB_HOST``, ``DB_PORT``, ``DB_NAME``,
 ``DB_USER``, ``DB_PASSWORD``, ``REDIS_HOST`` and ``REDIS_PORT`` (defaults: a local
 ``netbox`` database owned by ``netbox`` with password ``netbox``, Redis on 6379).
-**The database is emptied**: point it at one made for the tests.
+**The database is emptied**: point it at one made for the tests, and name it with
+``--empty-database``. The run refuses to start unless that name is the database it
+would empty, so a laptop's own NetBox on the default names is never flushed by
+accident.
 
 Extra arguments after ``--`` go to pytest::
 
@@ -156,7 +160,19 @@ def main(argv: list[str]) -> int:
         "--netbox-python", required=True, help="Python interpreter with NetBox's requirements"
     )
     parser.add_argument("--timeout", type=float, default=120.0, help="seconds to wait for NetBox")
+    parser.add_argument(
+        "--empty-database",
+        required=True,
+        metavar="NAME",
+        help="the database the run may empty; must match DB_NAME (default netbox)",
+    )
     args = parser.parse_args(argv)
+    database = os.environ.get("DB_NAME", "netbox")
+    if args.empty_database != database:
+        parser.error(
+            f"--empty-database {args.empty_database!r} does not match the database this run "
+            f"would empty ({database!r}, from DB_NAME); the run flushes it"
+        )
 
     netbox: Path = args.netbox.resolve()
     if not (netbox / "netbox" / "manage.py").is_file():

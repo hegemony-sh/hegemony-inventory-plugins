@@ -157,12 +157,16 @@ git clone --depth 1 --branch v4.7.7 https://github.com/netbox-community/netbox ~
 sed -E -i 's/^psycopg\[c([],])/psycopg[binary\1/' ~/src/netbox/requirements.txt
 python3.12 -m venv ~/src/netbox-venv
 ~/src/netbox-venv/bin/pip install -r ~/src/netbox/requirements.txt
-task test:integration:netbox NETBOX=~/src/netbox NETBOX_PYTHON=~/src/netbox-venv/bin/python
+createdb -O netbox netbox_it   # a database for the tests alone
+task test:integration:netbox NETBOX=~/src/netbox NETBOX_PYTHON=~/src/netbox-venv/bin/python DB=netbox_it
 ```
 
-The script **empties the database** it is given (by default a local `netbox`
-database owned by `netbox`, password `netbox`; see the script for the
-variables that change it), so give it one made for the tests. Migrations only go
+The script **empties the database** it is given (owned by `netbox`, password
+`netbox`; see the script for the variables that change it), so give it one made
+for the tests. It refuses to start unless `--empty-database` (the task's `DB`)
+names that database, so a local NetBox on the default names is not flushed by
+accident. At least 400 devices (`NETBOX_LARGE_DEVICES`) are needed for the
+paging and streaming checks to mean anything. Migrations only go
 forward: to test an older NetBox after a newer one, drop and recreate the database
 first.
 
