@@ -16,6 +16,8 @@ from __future__ import annotations
 import gzip
 import importlib
 import json
+import tracemalloc
+import zlib
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -78,6 +80,16 @@ def _source(http: ModuleType, *, max_bytes: int = 1 << 20, **settings: Any):
         services=services,
     )
     return source, calls
+
+
+def _raw(body: bytes, *, chunk: int = 16384):
+    """A response body streamed as it arrives off the network: undecoded, in chunks."""
+
+    async def stream():
+        for start in range(0, len(body), chunk):
+            yield body[start : start + chunk]
+
+    return stream()
 
 
 def _client(handler) -> httpx.AsyncClient:
@@ -152,15 +164,77 @@ async def test_the_token_is_resolved_once_while_it_works(http):
 
 
 async def test_a_compressed_refusal_is_read_under_its_cap(http):
-    body = gzip.compress(json.dumps({"detail": "x" * 10_000_000}).encode())
+    body = gzip.compress(json.dumps({"detail": "x" * 20_000_000}).encode())
 
     def handler(request):
-        return httpx.Response(403, content=body, headers={"Content-Encoding": "gzip"})
+        return httpx.Response(403, content=_raw(body), headers={"Content-Encoding": "gzip"})
+
+    source, _ = _source(http)
+    tracemalloc.start()
+    try:
+        error = await _code(source, handler)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert error.envelope.code == ProviderErrorCode.AUTH_FAILED
+    assert "source_detail" not in error.envelope.safe_details  # cut-off JSON is no reason
+    assert peak < 2_000_000, peak
+
+
+@pytest.mark.parametrize("encoding", ["gzip", "deflate", "raw-deflate"])
+async def test_a_compressed_answer_is_inflated(http, encoding):
+    payload = json.dumps({"results": ["a" * 1000] * 50}).encode()
+    if encoding == "gzip":
+        body = gzip.compress(payload)
+    elif encoding == "deflate":
+        body = zlib.compress(payload)
+    else:
+        packer = zlib.compressobj(wbits=-zlib.MAX_WBITS)
+        body = packer.compress(payload) + packer.flush()
+    header = "deflate" if encoding == "raw-deflate" else encoding
+    seen: list[httpx.Request] = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(
+            200, content=_raw(body, chunk=64), headers={"Content-Encoding": header}
+        )
+
+    source, _ = _source(http)
+    assert await _get(source, handler) == json.loads(payload)
+    assert seen[0].headers["Accept-Encoding"] == "gzip, deflate"
+
+
+async def test_a_compressed_answer_is_capped_while_it_inflates(http):
+    """A small gzip body must not inflate past the cap before the cap is checked."""
+    body = gzip.compress(b"[" + b" " * 200_000_000 + b"]")
+
+    def handler(request):
+        return httpx.Response(200, content=_raw(body), headers={"Content-Encoding": "gzip"})
+
+    source, _ = _source(http, max_bytes=1 << 20)
+    tracemalloc.start()
+    try:
+        error = await _code(source, handler)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert error.envelope.code == ProviderErrorCode.SCHEMA_VALIDATION_FAILED
+    assert error.envelope.safe_details == {"max_response_bytes": 1 << 20}
+    assert peak < 8_000_000, peak
+
+
+@pytest.mark.parametrize(
+    ("encoding", "body"),
+    [("gzip", b"not gzip at all"), ("br", b"\x00\x01"), ("deflate", b"\xff" * 10)],
+)
+async def test_a_body_that_will_not_inflate_is_a_provider_error(http, encoding, body):
+    def handler(request):
+        return httpx.Response(200, content=_raw(body), headers={"Content-Encoding": encoding})
 
     source, _ = _source(http)
     error = await _code(source, handler)
-    assert error.envelope.code == ProviderErrorCode.AUTH_FAILED
-    assert "source_detail" not in error.envelope.safe_details  # cut-off JSON is no reason
+    assert error.envelope.code == ProviderErrorCode.SCHEMA_VALIDATION_FAILED
 
 
 @pytest.mark.parametrize(
@@ -170,20 +244,22 @@ async def test_a_compressed_refusal_is_read_under_its_cap(http):
         (400, ProviderErrorCode.MALFORMED_QUERY),
         (422, ProviderErrorCode.MALFORMED_QUERY),
         (409, ProviderErrorCode.UNAVAILABLE),
-        (302, ProviderErrorCode.SCHEMA_VALIDATION_FAILED),
+        (302, ProviderErrorCode.UNAVAILABLE),
+        (304, ProviderErrorCode.UNAVAILABLE),
     ],
 )
 async def test_statuses_map_to_error_codes(http, status, code):
     def handler(request):
-        headers = {"Location": "https://elsewhere.example/"} if status == 302 else {}
-        return httpx.Response(status, headers=headers, content=b"" if status == 302 else b"{}")
+        # A JSON object body, so a status let through would read as a success.
+        headers = {"Location": "https://elsewhere.example/"} if 300 <= status < 400 else {}
+        return httpx.Response(status, headers=headers, json={"nautobot-version": "3.3.0"})
 
     source, _ = _source(http)
-    if status == 302:
-        # A redirect is not followed: its empty body is not a JSON object.
-        assert (await _code(source, handler)).envelope.code == code
-        return
-    assert (await _code(source, handler)).envelope.code == code
+    error = await _code(source, handler)
+    assert error.envelope.code == code
+    if 300 <= status < 400:
+        assert "redirects are not followed" in error.envelope.message
+        assert "elsewhere" not in str(error.envelope.to_dict())
 
 
 @pytest.mark.parametrize("status", [429, 500, 503])

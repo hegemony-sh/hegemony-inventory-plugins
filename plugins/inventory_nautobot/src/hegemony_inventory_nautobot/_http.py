@@ -148,6 +148,53 @@ def _refusal_detail(body: bytes, token: str | None) -> str | None:
     return flattened or None
 
 
+class _Inflater:
+    """gzip or deflate, inflated a bounded amount at a time.
+
+    ``deflate`` is meant to carry the zlib wrapper, but some servers send the bare
+    stream; as httpx does, the bare form is tried when the wrapped one fails at once.
+    """
+
+    def __init__(self, encoding: str) -> None:
+        self._deflate = encoding == "deflate"
+        # 32 + MAX_WBITS takes the gzip and the zlib wrapper alike.
+        self._decoder = zlib.decompressobj(32 + zlib.MAX_WBITS)
+        self._started = False
+
+    def feed(self, data: bytes, room: int) -> builtins.list[bytes]:
+        """Inflate ``data``, never producing more than ``room`` bytes in one step.
+
+        Output past ``room`` is left for the next step rather than produced, so a
+        caller that stops once its total passes the cap never holds more than the cap
+        and one step.
+        """
+        out: builtins.list[bytes] = []
+        while data:
+            try:
+                piece = self._decoder.decompress(data, max(room, 1))
+            except zlib.error:
+                if not (self._deflate and not self._started):
+                    raise
+                self._decoder = zlib.decompressobj(-zlib.MAX_WBITS)
+                self._deflate = False
+                continue
+            self._started = True
+            out.append(piece)
+            room -= len(piece)
+            if room <= 0:
+                break
+            data = self._decoder.unconsumed_tail
+        return out
+
+    def finish(self) -> bytes:
+        """What the decoder still holds once every input byte went through :meth:`feed`.
+
+        That is at most the window of output the last bounded step left behind, so it is
+        small; the caller still counts it against the cap.
+        """
+        return self._decoder.flush()
+
+
 @dataclass(frozen=True, slots=True)
 class HttpSettings:
     """What one provider's config says about how its source is reached."""
@@ -372,6 +419,8 @@ class HttpSource:
                 last_attempt = attempt == RETRY_ATTEMPTS - 1
                 for auth_index, authorization in enumerate(authorization_values):
                     headers = {"Authorization": authorization} if authorization else {}
+                    # Only encodings _read_capped can inflate under the cap.
+                    headers["Accept-Encoding"] = "gzip, deflate"
                     headers.update(dict(self.settings.extra_headers))
                     try:
                         # Streamed: the status arrives before the body does, so an error
@@ -403,7 +452,9 @@ class HttpSource:
                                     retryable=True,
                                     safe_details={"status_code": status},
                                 )
-                            if 400 <= status < 500:
+                            if not 200 <= status < 300:
+                                # 4xx, and 3xx: a redirect is never followed, and its
+                                # body is not the source's answer even when it is JSON.
                                 raise self._client_error(status, operation)
                             body = await self._read_capped(resp, operation)
                         return self._parse(body, operation)
@@ -464,6 +515,12 @@ class HttpSource:
         ``Content-Length`` is checked first where there is one, so an oversized response
         costs nothing to refuse, but it is the sender's claim about itself: the running
         total is what decides.
+
+        The body is read raw and inflated here rather than through ``aiter_bytes``, which
+        inflates each network chunk whole before handing it over: a small compressed
+        chunk could expand far past the cap before the cap was looked at. ``zlib`` is
+        told how much it may produce instead, and a body that will not inflate is a
+        provider error rather than an httpx one.
         """
         cap = self.settings.max_response_bytes
         declared = response.headers.get("content-length")
@@ -475,15 +532,47 @@ class HttpSource:
                 # A malformed Content-Length proves nothing either way; the running
                 # total below is what enforces the cap.
                 pass
+        if response.is_stream_consumed:
+            # Only a response built in memory arrives read (a test double); a network
+            # response is always streamed.
+            if len(response.content) > cap:
+                raise self._too_large(operation, cap)
+            return response.content
+        encoding = response.headers.get("content-encoding", "").strip().lower()
+        if encoding not in {"", "identity", "gzip", "x-gzip", "deflate"}:
+            raise self.error(
+                ProviderErrorCode.SCHEMA_VALIDATION_FAILED,
+                f"{self.settings.product} response used a content encoding this provider "
+                "does not read",
+                operation,
+                safe_details={"content_encoding": encoding[:40]},
+            )
+        inflater = _Inflater(encoding) if encoding not in {"", "identity"} else None
         chunks: builtins.list[bytes] = []
         total = 0
-        async for chunk in response.aiter_bytes():
-            total += len(chunk)
-            if total > cap:
-                # Abandoned unparsed; the stream's context closes the connection rather
-                # than draining what is left of the body.
-                raise self._too_large(operation, cap)
-            chunks.append(chunk)
+        try:
+            async for raw in response.aiter_raw():
+                pieces = [raw] if inflater is None else inflater.feed(raw, cap - total + 1)
+                for piece in pieces:
+                    total += len(piece)
+                    if total > cap:
+                        # Abandoned unparsed; the stream's context closes the connection
+                        # rather than draining what is left of the body.
+                        raise self._too_large(operation, cap)
+                    chunks.append(piece)
+            if inflater is not None:
+                tail = inflater.finish()
+                total += len(tail)
+                if total > cap:
+                    raise self._too_large(operation, cap)
+                chunks.append(tail)
+        except zlib.error as exc:
+            raise self._from_exception(
+                ProviderErrorCode.SCHEMA_VALIDATION_FAILED,
+                f"{self.settings.product} response could not be decompressed",
+                operation,
+                exc,
+            ) from exc
         return b"".join(chunks)
 
     def _too_large(self, operation: str, cap: int) -> InventoryProviderError:
@@ -518,11 +607,11 @@ class HttpSource:
                 operation,
                 safe_details=safe_details,
             )
+        message = f"{self.settings.product} provider returned HTTP {status_code}"
+        if 300 <= status_code < 400:
+            message += "; redirects are not followed, so set url to the address it is served at"
         return self.error(
-            ProviderErrorCode.UNAVAILABLE,
-            f"{self.settings.product} provider returned HTTP {status_code}",
-            operation,
-            safe_details=safe_details,
+            ProviderErrorCode.UNAVAILABLE, message, operation, safe_details=safe_details
         )
 
     # -- pagination (Django REST framework: results + next) ------------------------
