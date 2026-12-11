@@ -61,7 +61,7 @@ uv run ruff format --check packages plugins tests scripts fuzz
 uv run reuse lint
 uv run ty check
 uv run python scripts/generate_catalogue.py --check
-uv run pytest -v --tb=short --cov --cov-report=term
+uv run pytest -v --tb=short -m "not integration" --cov --cov-report=term
 uv run python scripts/build_wheels.py
 uv run python scripts/smoke_install_wheels.py
 ```
@@ -74,7 +74,9 @@ synthetic tokens, never real hosts, addresses or credentials.
 ### Coverage
 
 `task test:coverage` (the CI command above) measures line and branch coverage of
-`packages/` and `plugins/` and fails below `fail_under` in `pyproject.toml`.
+`packages/` and `plugins/` by the unit tests (it deselects the integration
+tests, so a NetBox server in the environment does not move the number) and fails
+below `fail_under` in `pyproject.toml`.
 When a change raises coverage, raise the floor with it; a pull request that
 lowers the floor says why.
 

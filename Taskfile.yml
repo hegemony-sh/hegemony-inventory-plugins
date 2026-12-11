@@ -55,7 +55,7 @@ tasks:
   test:coverage:
     desc: Run Python tests with branch coverage; fails below the floor in pyproject.toml
     cmds:
-      - uv run pytest -v --tb=short --cov --cov-report=term
+      - uv run pytest -v --tb=short -m "not integration" --cov --cov-report=term
 
   test:integration:netbox:
     desc: "Run the NetBox integration tests against a NetBox source checkout. Usage: task test:integration:netbox NETBOX=~/src/netbox NETBOX_PYTHON=~/src/netbox-venv/bin/python"
