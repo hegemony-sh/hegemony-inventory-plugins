@@ -15,7 +15,10 @@ SOURCES = {
         "hegemony_inventory_git.inventory_schema"
     ),
     "netbox_filters_fuzzer": "hegemony_inventory_netbox.filters",
-    "netbox_responses_fuzzer": "hegemony_inventory_netbox.provider,hegemony_inventory_sdk.mapping",
+    "netbox_responses_fuzzer": (
+        "hegemony_inventory_netbox.provider,hegemony_inventory_netbox._http,"
+        "hegemony_inventory_sdk.mapping"
+    ),
 }
 
 SEEDS = {

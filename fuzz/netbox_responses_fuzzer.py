@@ -32,7 +32,7 @@ import atheris
 import httpx
 
 with atheris.instrument_imports(include=["hegemony_inventory_netbox", "hegemony_inventory_sdk"]):
-    from hegemony_inventory_netbox import provider as netbox_provider
+    from hegemony_inventory_netbox import _http as netbox_http, provider as netbox_provider
     from hegemony_inventory_netbox.object_types import ALL_OBJECT_TYPE_IDS
     from hegemony_inventory_netbox.overlay import SKIP_PLUGINS
     from hegemony_inventory_sdk import (
@@ -119,8 +119,8 @@ async def _no_sleep(_seconds: float) -> None:
 
 
 # The provider makes its own clients and backs off between retries; serve and skip both.
-netbox_provider.httpx.AsyncClient = _client
-netbox_provider.asyncio = SimpleNamespace(sleep=_no_sleep)
+netbox_http.httpx.AsyncClient = _client
+netbox_http.asyncio = SimpleNamespace(sleep=_no_sleep)
 
 
 def _parse(data: bytes) -> tuple[str, str | None, list[tuple[int, bool, bytes]]]:
@@ -143,7 +143,7 @@ def _parse(data: bytes) -> tuple[str, str | None, list[tuple[int, bool, bytes]]]
 
 def _check_error(exc: InventoryProviderError) -> None:
     envelope = exc.envelope
-    detail = envelope.safe_details.get("netbox_detail")
+    detail = envelope.safe_details.get("source_detail")
     shown = repr(envelope.to_dict())
     assert not any(form in shown for form in TOKEN_FORMS), "token in a provider error"
     assert len(envelope.message) <= 1024

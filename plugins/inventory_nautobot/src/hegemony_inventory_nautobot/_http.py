@@ -118,7 +118,8 @@ async def _read_refusal_body(response: httpx.Response) -> bytes:
             # max_length of zero as no limit at all.
             room = REFUSAL_BODY_MAX_BYTES - len(body)
             body += raw[:room] if inflater is None else inflater.decompress(raw, room)
-            if len(body) >= REFUSAL_BODY_MAX_BYTES:
+            # At the end of the compressed stream zlib keeps whatever follows, uncounted.
+            if len(body) >= REFUSAL_BODY_MAX_BYTES or (inflater is not None and inflater.eof):
                 break
     except (httpx.HTTPError, zlib.error):
         return b""
@@ -170,6 +171,10 @@ class _Inflater:
         """
         out: builtins.list[bytes] = []
         while data:
+            if self._decoder.eof:
+                # zlib would keep every byte after the end of the stream, outside the
+                # cap. A second gzip member is legal but no source sends one.
+                raise zlib.error("data after the end of the compressed stream")
             try:
                 piece = self._decoder.decompress(data, max(room, 1))
             except zlib.error:
@@ -179,8 +184,13 @@ class _Inflater:
                 self._deflate = False
                 continue
             self._started = True
-            out.append(piece)
-            room -= len(piece)
+            if self._decoder.unused_data:
+                raise zlib.error("data after the end of the compressed stream")
+            if piece:
+                # Not an empty piece: empty blocks are cheap to send and would otherwise
+                # grow the caller's list without counting toward the cap.
+                out.append(piece)
+                room -= len(piece)
             if room <= 0:
                 break
             data = self._decoder.unconsumed_tail
@@ -191,8 +201,14 @@ class _Inflater:
 
         That is at most the window of output the last bounded step left behind, so it is
         small; the caller still counts it against the cap.
+
+        A stream that stops before its end marker and checksum is refused: the JSON in
+        it may parse, but nothing says it is the whole answer.
         """
-        return self._decoder.flush()
+        tail = self._decoder.flush()
+        if not self._decoder.eof:
+            raise zlib.error("the compressed stream ended before its end")
+        return tail
 
 
 @dataclass(frozen=True, slots=True)
@@ -545,7 +561,7 @@ class HttpSource:
                 f"{self.settings.product} response used a content encoding this provider "
                 "does not read",
                 operation,
-                safe_details={"content_encoding": encoding[:40]},
+                # No header value: it is the source's text, and can echo the token.
             )
         inflater = _Inflater(encoding) if encoding not in {"", "identity"} else None
         chunks: builtins.list[bytes] = []

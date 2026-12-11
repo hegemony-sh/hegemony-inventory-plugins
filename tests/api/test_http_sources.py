@@ -224,6 +224,95 @@ async def test_a_compressed_answer_is_capped_while_it_inflates(http):
     assert peak < 8_000_000, peak
 
 
+async def test_empty_compressed_blocks_are_not_kept(http):
+    """Input that inflates to nothing must cost nothing to hold, chunk after chunk."""
+    packer = zlib.compressobj()
+    # The zlib header and one byte-aligned empty block, then more empty stored blocks
+    # (not final, type stored, length 0), then the real answer.
+    body = packer.flush(zlib.Z_SYNC_FLUSH) + b"\x00\x00\x00\xff\xff" * 200_000
+    body += packer.compress(b"{}") + packer.flush()
+
+    def handler(request):
+        return httpx.Response(
+            200, content=_raw(body, chunk=5), headers={"Content-Encoding": "deflate"}
+        )
+
+    source, _ = _source(http)
+    tracemalloc.start()
+    try:
+        assert await _get(source, handler) == {}
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 1_000_000, peak
+
+
+async def test_data_after_the_compressed_stream_is_refused(http):
+    """Bytes past a gzip member's end are held by zlib, outside the cap: refuse them."""
+    body = gzip.compress(b"{}") + b"\x00" * 20_000_000
+
+    def handler(request):
+        return httpx.Response(200, content=_raw(body), headers={"Content-Encoding": "gzip"})
+
+    source, _ = _source(http)
+    tracemalloc.start()
+    try:
+        error = await _code(source, handler)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert error.envelope.code == ProviderErrorCode.SCHEMA_VALIDATION_FAILED
+    assert "could not be decompressed" in error.envelope.message
+    assert peak < 2_000_000, peak
+
+
+@pytest.mark.parametrize("encoding", ["gzip", "deflate"])
+async def test_a_compressed_answer_cut_short_is_refused(http, encoding):
+    """All of the JSON arrived, but not the end of the stream: the answer is incomplete."""
+    whole = gzip.compress(b"{}") if encoding == "gzip" else zlib.compress(b"{}")
+    body = whole[:-8] if encoding == "gzip" else whole[:-4]  # drop the checksum trailer
+
+    def handler(request):
+        return httpx.Response(200, content=_raw(body), headers={"Content-Encoding": encoding})
+
+    source, _ = _source(http)
+    error = await _code(source, handler)
+    assert error.envelope.code == ProviderErrorCode.SCHEMA_VALIDATION_FAILED
+    assert "could not be decompressed" in error.envelope.message
+
+
+async def test_a_refusal_stops_reading_at_the_end_of_its_compressed_stream(http):
+    detail = gzip.compress(json.dumps({"detail": "Invalid token"}).encode())
+    body = detail + b"\x00" * 20_000_000
+
+    def handler(request):
+        return httpx.Response(403, content=_raw(body), headers={"Content-Encoding": "gzip"})
+
+    source, _ = _source(http)
+    tracemalloc.start()
+    try:
+        error = await _code(source, handler)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert error.envelope.code == ProviderErrorCode.AUTH_FAILED
+    assert error.envelope.safe_details["source_detail"] == "Invalid token"
+    assert peak < 2_000_000, peak
+
+
+async def test_an_unread_encoding_is_not_echoed(http):
+    """The header is the source's text, and it can carry the token it was sent."""
+
+    def handler(request):
+        return httpx.Response(200, content=_raw(b"{}"), headers={"Content-Encoding": TOKEN})
+
+    source, _ = _source(http)
+    error = await _code(source, handler)
+    assert error.envelope.code == ProviderErrorCode.SCHEMA_VALIDATION_FAILED
+    assert TOKEN not in repr(error.envelope.to_dict())
+    assert TOKEN not in str(error)
+
+
 @pytest.mark.parametrize(
     ("encoding", "body"),
     [("gzip", b"not gzip at all"), ("br", b"\x00\x01"), ("deflate", b"\xff" * 10)],

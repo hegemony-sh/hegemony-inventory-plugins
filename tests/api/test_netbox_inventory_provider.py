@@ -18,7 +18,10 @@ from typing import Any
 import httpx
 import pytest
 
-from hegemony_inventory_netbox import object_types as catalogue, provider as netbox_provider_module
+from hegemony_inventory_netbox import (
+    _http as netbox_http,
+    object_types as catalogue,
+)
 from hegemony_inventory_netbox.config import NetBoxProviderConfig
 from hegemony_inventory_netbox.object_types import BY_ID
 from hegemony_inventory_netbox.provider import NetBoxInventoryProvider
@@ -68,7 +71,7 @@ def _install_transport(
     def client_factory(**kwargs: Any) -> httpx.AsyncClient:
         return real_async_client(transport=handler, **kwargs)
 
-    monkeypatch.setattr(netbox_provider_module.httpx, "AsyncClient", client_factory)
+    monkeypatch.setattr(netbox_http.httpx, "AsyncClient", client_factory)
 
 
 @pytest.mark.asyncio
@@ -222,11 +225,11 @@ async def test_a_token_is_not_reused_past_its_reuse_window(
     provider = _provider()
     lookups = _counted_lookups(monkeypatch, provider, ["netbox-token"])
     clock = [1000.0]
-    monkeypatch.setattr(netbox_provider_module, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(netbox_http, "monotonic", lambda: clock[0])
     context = ProviderCallContext(provider_id="netbox:primary", operation="read_objects")
 
     await provider.list_objects("interface", context=context)
-    clock[0] += netbox_provider_module._TOKEN_REUSE_SECONDS - 1
+    clock[0] += netbox_http.TOKEN_REUSE_SECONDS - 1
     await provider.list_objects("interface", context=context)
     assert len(lookups) == 1
     clock[0] += 1
@@ -288,8 +291,8 @@ async def test_netbox_transient_failures_retry_four_times_with_one_client(
         client_creations += 1
         return real_async_client(transport=httpx.MockTransport(handler), **kwargs)
 
-    monkeypatch.setattr(netbox_provider_module.httpx, "AsyncClient", client_factory)
-    monkeypatch.setattr(netbox_provider_module.asyncio, "sleep", no_sleep)
+    monkeypatch.setattr(netbox_http.httpx, "AsyncClient", client_factory)
+    monkeypatch.setattr(netbox_http.asyncio, "sleep", no_sleep)
 
     provider = _provider(token="netbox-token")
     await provider.list_objects(
@@ -1274,7 +1277,7 @@ async def test_a_refused_token_reports_netboxs_reason(
     assert result.message == f"NetBox authentication failed: {reason}"
     assert result.error is not None
     assert result.error["code"] == ProviderErrorCode.AUTH_FAILED.value
-    assert result.error["safe_details"] == {"status_code": 403, "netbox_detail": reason}
+    assert result.error["safe_details"] == {"status_code": 403, "source_detail": reason}
 
 
 @pytest.mark.asyncio
@@ -1415,7 +1418,7 @@ async def test_a_refusal_reason_is_kept_only_when_safe_to_show(
 
     envelope = refused.value.envelope
     assert envelope.code == ProviderErrorCode.AUTH_FAILED
-    assert envelope.safe_details.get("netbox_detail") == expected_detail
+    assert envelope.safe_details.get("source_detail") == expected_detail
     assert envelope.safe_details["status_code"] == response.status_code
     if expected_detail is None:
         assert envelope.message == "NetBox authentication failed"
@@ -2693,7 +2696,7 @@ async def test_netbox_deeply_nested_reply_is_a_schema_error(
 def test_netbox_refusal_detail_ignores_deeply_nested_json() -> None:
     # The refusal path reads at most 4 KiB, which some Python builds already
     # nest too deeply for json; a longer body shows the guard on any build.
-    assert netbox_provider_module._refusal_detail(_DEEPLY_NESTED_JSON, None) is None
+    assert netbox_http._refusal_detail(_DEEPLY_NESTED_JSON, None) is None
 
 
 @pytest.mark.asyncio
@@ -2723,3 +2726,135 @@ async def test_netbox_off_origin_next_link_error_does_not_echo_its_host(
     envelope = exc_info.value.envelope
     assert "must stay on the configured provider origin" in envelope.message
     assert token not in repr(envelope.to_dict())
+
+
+# -- the shared reader, as the NetBox provider uses it --------------------------------
+
+
+def _read_context() -> ProviderCallContext:
+    return ProviderCallContext(provider_id="netbox:primary", operation="read_objects")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("plugin", ["secrets", "netbox_secretstore", "%73ecrets"])
+async def test_a_credential_store_plugin_is_never_requested(
+    monkeypatch: pytest.MonkeyPatch, plugin: str
+) -> None:
+    requests: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(str(request.url))
+        return httpx.Response(200, json={"results": [], "next": None})
+
+    _install_transport(monkeypatch, httpx.MockTransport(handler))
+    provider = _provider(token="netbox-token")
+
+    with pytest.raises(InventoryProviderError) as raised:
+        await provider._paginated(
+            f"/api/plugins/{plugin}/secrets/", _read_context(), page_limit=5, result_limit=None
+        )
+
+    assert raised.value.envelope.code == ProviderErrorCode.MALFORMED_QUERY
+    assert "stores credentials" in raised.value.envelope.message
+    assert requests == []
+
+
+@pytest.mark.asyncio
+async def test_a_next_link_into_a_credential_store_plugin_is_not_followed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The check runs on every URL the reader sends, pagination links included."""
+    requests: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request.url.path)
+        return httpx.Response(
+            200,
+            json={
+                "results": [],
+                "next": "https://netbox.example/api/plugins/secrets/secrets/?offset=50",
+            },
+        )
+
+    _install_transport(monkeypatch, httpx.MockTransport(handler))
+    provider = _provider(token="netbox-token")
+
+    with pytest.raises(InventoryProviderError) as raised:
+        await provider.list_objects("interface", context=_read_context())
+
+    assert raised.value.envelope.safe_details == {"plugin": "secrets"}
+    assert requests == ["/api/dcim/interfaces/"]
+
+
+@pytest.mark.asyncio
+async def test_a_redirect_is_reported_rather_than_read_as_the_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A redirect's body is not NetBox's answer, even when it is JSON that would parse."""
+
+    async def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            302,
+            json={"results": [], "next": None},
+            headers={"location": "https://login.example/"},
+        )
+
+    _install_transport(monkeypatch, httpx.MockTransport(handler))
+    provider = _provider(token="netbox-token")
+
+    with pytest.raises(InventoryProviderError) as raised:
+        await provider.list_objects("interface", context=_read_context())
+
+    envelope = raised.value.envelope
+    assert envelope.code == ProviderErrorCode.UNAVAILABLE
+    assert envelope.safe_details == {"status_code": 302}
+    assert "redirects are not followed" in envelope.message
+
+
+@pytest.mark.asyncio
+async def test_a_compressed_body_is_held_to_the_cap_as_it_inflates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A small gzip body that inflates past the cap is refused, not inflated whole."""
+    bomb = gzip.compress(b'{"results": [' + b" " * 50_000_000 + b'], "next": null}')
+    assert len(bomb) < 128 * 1024
+
+    async def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, stream=httpx.ByteStream(bomb), headers={"content-encoding": "gzip"}
+        )
+
+    _install_transport(monkeypatch, httpx.MockTransport(handler))
+    provider = _provider({"max_response_bytes": 64 * 1024}, token="netbox-token")
+
+    tracemalloc.start()
+    try:
+        with pytest.raises(InventoryProviderError) as raised:
+            await provider.list_objects("interface", context=_read_context())
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    envelope = raised.value.envelope
+    assert envelope.code == ProviderErrorCode.SCHEMA_VALIDATION_FAILED
+    assert envelope.safe_details == {"max_response_bytes": 64 * 1024}
+    assert peak < 8 * 1024 * 1024, f"inflated {peak} bytes before refusing"
+
+
+@pytest.mark.asyncio
+async def test_a_body_that_will_not_inflate_is_a_provider_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, stream=httpx.ByteStream(b"not gzip at all"), headers={"content-encoding": "gzip"}
+        )
+
+    _install_transport(monkeypatch, httpx.MockTransport(handler))
+    provider = _provider(token="netbox-token")
+
+    with pytest.raises(InventoryProviderError) as raised:
+        await provider.list_objects("interface", context=_read_context())
+
+    assert raised.value.envelope.code == ProviderErrorCode.SCHEMA_VALIDATION_FAILED
+    assert "could not be decompressed" in raised.value.envelope.message

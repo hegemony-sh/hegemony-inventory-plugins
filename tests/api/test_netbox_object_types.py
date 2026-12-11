@@ -22,8 +22,8 @@ import pytest
 from pydantic import BaseModel, ValidationError
 
 from hegemony_inventory_netbox import (
+    _http as netbox_http,
     object_types as catalogue,
-    provider as netbox_provider_module,
     register,
 )
 from hegemony_inventory_netbox.config import NetBoxProviderConfig
@@ -77,7 +77,7 @@ def _install_transport(monkeypatch: pytest.MonkeyPatch, handler: Any) -> None:
     def client_factory(**kwargs: Any) -> httpx.AsyncClient:
         return real_async_client(transport=httpx.MockTransport(handler), **kwargs)
 
-    monkeypatch.setattr(netbox_provider_module.httpx, "AsyncClient", client_factory)
+    monkeypatch.setattr(netbox_http.httpx, "AsyncClient", client_factory)
 
 
 def _object_types(provider: NetBoxInventoryProvider) -> set[str]:
