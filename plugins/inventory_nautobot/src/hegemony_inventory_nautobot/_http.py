@@ -472,6 +472,8 @@ class HttpSource:
                 if int(declared) > cap:
                     raise self._too_large(operation, cap)
             except ValueError:
+                # A malformed Content-Length proves nothing either way; the running
+                # total below is what enforces the cap.
                 pass
         chunks: builtins.list[bytes] = []
         total = 0
