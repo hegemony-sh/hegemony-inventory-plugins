@@ -30,17 +30,17 @@ DEFAULT_STATUS_MAP = {
     "planned": "maintenance",
 }
 
-#: The ``field_map`` keys an operator may set: credential-reference and access-flag
-#: paths into a device's stored attributes. Core GLPI has no custom fields, so none is
-#: set by default; a site that keeps references in, say, the comment parses them out
-#: elsewhere.
+#: The ``field_map`` keys an operator may set: credential-reference paths into a
+#: device's stored attributes. Core GLPI has no custom fields, so none is set by
+#: default. ``access_config.ssh.allow_legacy_ssh`` is not one: GLPI sends its flags as
+#: the numbers 0 and 1, and the platform takes that flag only as a boolean, so a mapped
+#: path would leave it unset on every device.
 FIELD_MAP_KEYS = frozenset(
     {
         "access_config.ssh.username_ref",
         "access_config.ssh.password_ref",
         "access_config.enable.password_ref",
         "access_config.ssh.private_key_ref",
-        "access_config.ssh.allow_legacy_ssh",
     }
 )
 
@@ -213,9 +213,10 @@ class GlpiProviderConfig(BaseModel):
     field_map: dict[str, str] = Field(
         default_factory=dict,
         description=(
-            "Paths into a device's stored attributes holding credential references, and "
-            "the path of a boolean that allows legacy SSH for a device. Core GLPI has no "
-            "custom fields, so none is set by default."
+            "Paths into a device's stored attributes holding credential references. Core "
+            "GLPI has no custom fields, so none is set by default. allow_legacy_ssh cannot "
+            "be mapped (GLPI sends 0 or 1, the flag needs a boolean): set it in "
+            "default_access_config."
         ),
     )
     default_access_config: dict[str, Any] = Field(default_factory=dict)
@@ -281,6 +282,12 @@ class GlpiProviderConfig(BaseModel):
             stripped_key, stripped_path = str(key).strip(), str(path).strip()
             if not stripped_key or not stripped_path:
                 continue
+            if stripped_key == "access_config.ssh.allow_legacy_ssh":
+                raise ValueError(
+                    "field_map cannot set access_config.ssh.allow_legacy_ssh: GLPI sends "
+                    "its flags as 0 or 1 and the flag needs a boolean; set it in "
+                    "default_access_config"
+                )
             if stripped_key not in FIELD_MAP_KEYS:
                 raise ValueError(f"field_map has unknown key: {stripped_key}")
             normalized[stripped_key] = stripped_path

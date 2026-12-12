@@ -56,7 +56,7 @@ secret picker.
 | `app_token_ref` | no | — | Secret reference to the API client's app token, sent as `App-Token`. Needed unless the matching API client has none |
 | `verify_tls` | no | `true` | Verify the TLS certificate |
 | `status_map` | no | built-in | Maps a status name (compared in lower case) to a maintenance state: `active`, `maintenance` or `disabled` |
-| `field_map` | no | `{}` | Maps credential references (`access_config.*`) to attribute paths |
+| `field_map` | no | `{}` | Maps credential references (`access_config.*_ref`) to attribute paths. `access_config.ssh.allow_legacy_ssh` is refused: GLPI sends its flags as 0 or 1 and the flag needs a boolean, so set it in `default_access_config` |
 | `default_access_config` | no | `{}` | Access-config defaults applied to every device |
 | `inventory_filter` | no | `{}` | Filters per object type; see [Scoping what is read](#scoping-what-is-read) |
 | `public_url` | no | `url` | Browser-accessible GLPI base URL used for source links |

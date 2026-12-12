@@ -31,10 +31,6 @@ _SECRET_REF_KEYS: Mapping[str, str] = {
     "access_config.ssh.private_key_ref": "ssh.private_key_ref",
     "access_config.enable.password_ref": "enable.password_ref",
 }
-#: ``field_map`` keys whose value is the path of a boolean attribute, likewise.
-_ACCESS_FLAG_KEYS: Mapping[str, str] = {
-    "access_config.ssh.allow_legacy_ssh": "ssh.allow_legacy_ssh",
-}
 
 
 def _device_binding(config: GlpiProviderConfig) -> ProjectionBinding:
@@ -45,11 +41,6 @@ def _device_binding(config: GlpiProviderConfig) -> ProjectionBinding:
         maintenance_state_map={"*": "active", **config.status_map},
         secret_refs={
             target: path for key, target in _SECRET_REF_KEYS.items() if (path := field_map.get(key))
-        },
-        access_flags={
-            target: path
-            for key, target in _ACCESS_FLAG_KEYS.items()
-            if (path := field_map.get(key))
         },
         default_access_config=dict(config.default_access_config),
     )
