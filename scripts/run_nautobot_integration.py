@@ -29,6 +29,10 @@ point it at one made for the tests, and name it with ``--empty-database``. The r
 refuses to start unless that name is the database it would empty, so a laptop's own
 Nautobot on the default names is never emptied by accident.
 
+``--app nautobot_floor_plan`` (repeatable) enables an installed Nautobot app, so the
+app-model discovery is tested against a real one; the app's package must be installed
+in Nautobot's interpreter. The tests read the enabled apps from ``NAUTOBOT_APPS``.
+
 Extra arguments after ``--`` go to pytest::
 
     uv run python scripts/run_nautobot_integration.py --nautobot-server ... -- -k delta
@@ -151,6 +155,13 @@ def main(argv: list[str]) -> int:
         metavar="NAME",
         help="the database the run may empty; must match NAUTOBOT_DB_NAME (default nautobot)",
     )
+    parser.add_argument(
+        "--app",
+        action="append",
+        default=[],
+        metavar="PACKAGE",
+        help="an installed Nautobot app to enable, e.g. nautobot_floor_plan (repeatable)",
+    )
     args = parser.parse_args(argv)
     database = os.environ.get("NAUTOBOT_DB_NAME", "nautobot")
     if args.empty_database != database:
@@ -162,7 +173,9 @@ def main(argv: list[str]) -> int:
     command = args.nautobot_server
     with tempfile.TemporaryDirectory() as home:
         config = Path(home) / "nautobot_config.py"
-        config.write_text(CONFIGURATION, encoding="utf-8")
+        config.write_text(
+            CONFIGURATION + f"PLUGINS = {[str(app) for app in args.app]!r}\n", encoding="utf-8"
+        )
         env = {
             **os.environ,
             "NAUTOBOT_ROOT": home,
@@ -201,6 +214,7 @@ def main(argv: list[str]) -> int:
                     "NAUTOBOT_URL": url,
                     "NAUTOBOT_TOKEN": token,
                     "NAUTOBOT_VERSION": version,
+                    "NAUTOBOT_APPS": ",".join(args.app),
                 }
                 return subprocess.run(
                     [

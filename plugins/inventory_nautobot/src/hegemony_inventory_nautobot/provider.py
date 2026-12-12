@@ -16,6 +16,8 @@ from time import monotonic
 from typing import Any
 from urllib.parse import quote, urlencode
 
+import httpx
+
 from hegemony_inventory_sdk import (
     Capability,
     DeviceDescriptor,
@@ -38,6 +40,7 @@ from hegemony_inventory_sdk import (
 )
 
 from ._http import HttpSettings, HttpSource
+from .apps import app_families, family_from_mapping
 from .bindings import bindings_for
 from .catalogue import (
     ALL_OBJECT_TYPE_IDS,
@@ -50,6 +53,8 @@ from .catalogue import (
 from .config import NautobotProviderConfig
 from .filters import LOOKUP_SUFFIX, intersect_queries
 
+#: Seconds allowed for Nautobot to generate its OpenAPI document, at the least.
+_SCHEMA_TIMEOUT = 120.0
 #: Records are read with each related object nested once; see catalogue.py.
 _DEPTH = "1"
 #: The order every listing asks for. Nautobot keys objects by random UUIDs, so ordering
@@ -113,6 +118,14 @@ def _mapping(family: NautobotObjectType, context: ProviderCallContext) -> Object
     if field_map == dict(shipped.field_map):
         return shipped
     return replace(shipped, field_map=field_map)
+
+
+def _installed_apps(status: Mapping[str, Any]) -> bool:
+    """Whether ``/api/status/`` lists an installed app (``plugins`` before 2.x names)."""
+    return any(
+        isinstance(status.get(key), Mapping) and bool(status.get(key))
+        for key in ("nautobot-apps", "plugins")
+    )
 
 
 def _is_uuid(value: str) -> bool:
@@ -218,15 +231,19 @@ class NautobotInventoryProvider(InventoryProvider):
 
     # -- object families ------------------------------------------------------------
 
-    def _family(self, object_type: str, operation: str) -> NautobotObjectType:
+    def _resolve(self, object_type: str, context: ProviderCallContext) -> NautobotObjectType | None:
+        """The family ``object_type`` names: from the catalogue, or an app family.
+
+        An app family exists only in the discovery that found it, so it is rebuilt from
+        the mapping the platform hands back -- and only while this provider is set to
+        discover app models, so turning that off stops their reads too.
+        """
         family = BY_ID.get(object_type)
-        if family is None:
-            raise self._http.error(
-                ProviderErrorCode.MALFORMED_QUERY,
-                f"Nautobot object type {object_type} is not supported",
-                operation,
-            )
-        return family
+        if family is not None:
+            return family
+        if self.config.discover_app_models:
+            return family_from_mapping(object_type, context.object_mapping)
+        return None
 
     async def list_objects(
         self,
@@ -237,11 +254,11 @@ class NautobotInventoryProvider(InventoryProvider):
         cursor: str | None = None,
         context: ProviderCallContext,
     ) -> builtins.list[ObjectDescriptor]:
-        if object_type not in BY_ID:
+        family = self._resolve(object_type, context)
+        if family is None:
             return await super().list_objects(
                 object_type, query, limit=limit, cursor=cursor, context=context
             )
-        family = self._family(object_type, context.operation)
         if not self._tenant_scope_allows(family):
             return []
         path = self._list_path(family, _query_to_expr(query), context)
@@ -262,10 +279,10 @@ class NautobotInventoryProvider(InventoryProvider):
         *,
         context: ProviderCallContext,
     ) -> AsyncIterator[builtins.list[ObjectDescriptor]]:
-        if object_type not in BY_ID:
+        family = self._resolve(object_type, context)
+        if family is None:
             yield await super().list_objects(object_type, query, context=context)
             return
-        family = self._family(object_type, context.operation)
         if not self._tenant_scope_allows(family):
             # One complete, empty page: the platform then stales the rows an earlier,
             # wider configuration stored, instead of leaving them active.
@@ -287,9 +304,9 @@ class NautobotInventoryProvider(InventoryProvider):
         through the filtered list instead: an object outside the provider's scope is
         then indistinguishable from one that does not exist.
         """
-        if object_type not in BY_ID:
+        family = self._resolve(object_type, context)
+        if family is None:
             return await super().get_object(object_type, external_id, context=context)
-        family = self._family(object_type, context.operation)
         if not self._tenant_scope_allows(family):
             raise self._http.error(
                 ProviderErrorCode.NOT_FOUND,
@@ -488,7 +505,8 @@ class NautobotInventoryProvider(InventoryProvider):
         config. Unlike the connection test, a failure is raised: the caller asked for a
         description and there is none to give.
         """
-        version = self._version(await self._status(context.operation))
+        status = await self._status(context.operation)
+        version = self._version(status)
         warnings: list[str] = []
         custom_fields = await self._custom_fields(context.operation, warnings)
         families = tuple(
@@ -497,6 +515,8 @@ class NautobotInventoryProvider(InventoryProvider):
             )
             for entry in OBJECT_TYPES
         )
+        if self.config.discover_app_models and _installed_apps(status):
+            families += tuple(await self._app_families(context.operation, warnings))
         return DiscoveryResult(
             source_version=version,
             object_types=tuple(entry.spec for entry in families),
@@ -504,6 +524,32 @@ class NautobotInventoryProvider(InventoryProvider):
             bindings=bindings_for(self.config, object_types=ALL_OBJECT_TYPE_IDS),
             warnings=tuple(warnings),
         )
+
+    async def _app_families(
+        self, operation: str, warnings: builtins.list[str]
+    ) -> builtins.list[NautobotObjectType]:
+        """The families of installed apps, from Nautobot's OpenAPI document.
+
+        Generating the document takes Nautobot several seconds, so the read gets a
+        timeout of its own. A failure costs the app families, not the discovery: the
+        built-in families do not depend on it, and the warning says what was lost.
+        """
+        client = self._http.client()
+        client.timeout = httpx.Timeout(max(self.config.timeout_seconds, _SCHEMA_TIMEOUT))
+        try:
+            async with client:
+                document = await self._http.request_json(
+                    "/api/swagger.json", operation, client=client
+                )
+        except InventoryProviderError as exc:
+            warnings.append(
+                "App models were not discovered: Nautobot's OpenAPI document "
+                f"(/api/swagger.json) could not be read: {exc.envelope.message}"
+            )
+            return []
+        families, problems = app_families(document)
+        warnings.extend(problems)
+        return families
 
     async def _custom_fields(
         self, operation: str, warnings: builtins.list[str]

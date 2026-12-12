@@ -198,6 +198,11 @@ Every run drops the database schema and applies all of Nautobot's migrations
 again, which takes a few minutes; a run therefore also works after an older or
 newer Nautobot.
 
+The app-model discovery test needs a Nautobot app: CI installs
+`nautobot-floor-plan` beside Nautobot (2.9.1 for 2.4, 3.0.2 for 3.x) and enables it
+with `--app nautobot_floor_plan` (the task's `APP`). Without it that one test is
+skipped.
+
 ### GLPI integration tests
 
 [`tests/integration/test_glpi_contract.py`](tests/integration/test_glpi_contract.py)

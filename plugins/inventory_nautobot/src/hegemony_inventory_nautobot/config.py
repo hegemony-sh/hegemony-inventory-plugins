@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import ast
+import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator, model_validator
@@ -39,6 +40,16 @@ DEFAULT_FIELD_MAP = {
     # weak SSH algorithms and small keys.
     "access_config.ssh.allow_legacy_ssh": "custom_fields.hegemony_ssh_allow_legacy_ssh",
 }
+
+
+#: Ids of the families discovered from Nautobot apps start with this (see apps.py).
+APP_ID_PREFIX = "nautobot.app."
+_APP_ID = re.compile(r"^nautobot\.app\.[a-z0-9][a-z0-9_-]*\.[a-z0-9][a-z0-9_-]*$")
+
+
+def _names_a_family(key: str, catalogue: Any) -> bool:
+    """A catalogue family, or the shape of an app family's id (those are discovered)."""
+    return key in catalogue or bool(_APP_ID.fullmatch(key))
 
 
 class NautobotFilterRule(BaseModel):
@@ -129,7 +140,7 @@ class NautobotInventoryFilter(BaseModel):
             key = str(object_type).strip()
             # A key naming no family would scope nothing, and the read would widen to
             # everything without a word: refused, as a misspelled field is.
-            if key not in BY_ID:
+            if not _names_a_family(key, BY_ID):
                 invalid.append(key)
                 continue
             if rules:
@@ -158,7 +169,7 @@ class NautobotInventoryFilter(BaseModel):
         invalid: list[str] = []
         for object_type in value:
             key = str(object_type).strip()
-            if key not in BY_ID:
+            if not _names_a_family(key, BY_ID):
                 invalid.append(key)
             elif key not in normalized:
                 normalized.append(key)
@@ -219,6 +230,15 @@ class NautobotProviderConfig(BaseModel):
         description=(
             "Browser-accessible Nautobot base URL for source links; defaults to the "
             "API connection URL."
+        ),
+    )
+    discover_app_models: bool = Field(
+        False,
+        description=(
+            "Also offer the models of installed Nautobot apps (plugins) as object "
+            "families, with their scalar attributes. Discovery then reads Nautobot's "
+            "OpenAPI document (/api/swagger.json, several megabytes) when an app is "
+            "installed."
         ),
     )
     page_size: int = Field(

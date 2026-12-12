@@ -716,3 +716,213 @@ def test_an_exemption_naming_no_family_is_refused():
                 "inventory_filter": {"tenant": "x", "tenant_scope_exemptions": ["platform"]},
             }
         )
+
+
+# -- app (plugin) families ------------------------------------------------------------
+
+_LOCATION_REF = {
+    "type": "object",
+    "properties": {
+        "id": {"type": "string", "format": "uuid"},
+        "object_type": {"type": "string"},
+        "url": {"type": "string"},
+    },
+}
+_APP_SCHEMA = {
+    "openapi": "3.0.3",
+    "paths": {
+        "/plugins/floor-plan/floor-plans/": {
+            "get": {
+                "parameters": [{"name": "last_updated__gte"}, {"name": "tenant"}],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {"$ref": "#/components/schemas/PaginatedFloorPlanList"}
+                            }
+                        }
+                    }
+                },
+            }
+        },
+        "/plugins/floor-plan/floor-plans/{id}/": {"get": {}},
+        "/plugins/broken/things/": {"get": {"responses": {}}},
+        "/dcim/devices/": {"get": {}},
+    },
+    "components": {
+        "schemas": {
+            "PaginatedFloorPlanList": {
+                "type": "object",
+                "properties": {
+                    "results": {
+                        "type": "array",
+                        "items": {"$ref": "#/components/schemas/FloorPlan"},
+                    }
+                },
+            },
+            "AxisLabelsEnum": {"type": "string", "enum": ["numbers", "letters"]},
+            "FloorPlan": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string", "format": "uuid"},
+                    "object_type": {"type": "string"},
+                    "url": {"type": "string"},
+                    "display": {"type": "string"},
+                    "x_size": {"type": "integer"},
+                    "is_tile_movable": {"type": "boolean"},
+                    "x_axis_labels": {"allOf": [{"$ref": "#/components/schemas/AxisLabelsEnum"}]},
+                    "kind": {
+                        "type": "object",
+                        "properties": {"value": {"type": "string"}, "label": {"type": "string"}},
+                    },
+                    "location": _LOCATION_REF,
+                    "racks": {"type": "array", "items": _LOCATION_REF},
+                    "tags": {"type": "array", "items": _LOCATION_REF},
+                    "custom_fields": {"type": "object", "additionalProperties": {}},
+                    "last_updated": {"type": "string", "format": "date-time"},
+                },
+            },
+        }
+    },
+}
+APP_ID = "nautobot.app.floor-plan.floor-plans"
+_APPS_STATUS = {"nautobot-version": "3.3.0", "nautobot-apps": {"nautobot_floor_plan": "3.0.2"}}
+
+
+def _app_routes(nautobot: Recorder, status: dict[str, Any] = _APPS_STATUS) -> None:
+    nautobot.routes["/api/status/"] = status
+    nautobot.routes["/api/extras/custom-fields/"] = {"results": [], "next": None}
+    nautobot.routes["/api/swagger.json"] = _APP_SCHEMA
+
+
+async def test_app_models_are_not_discovered_unless_asked_for(nautobot):
+    """Off by default: no schema read, and the same families as before."""
+    _app_routes(nautobot)
+    discovery = await _provider().discover(context=_ctx("discover"))
+    assert set(discovery.mappings) == set(ALL_OBJECT_TYPE_IDS)
+    assert "/api/swagger.json" not in {request.url.path for request in nautobot.requests}
+
+
+async def test_without_an_installed_app_the_schema_is_not_read(nautobot):
+    _app_routes(nautobot, {"nautobot-version": "3.3.0", "nautobot-apps": {}, "plugins": {}})
+    discovery = await _provider({"discover_app_models": True}).discover(context=_ctx("discover"))
+    assert set(discovery.mappings) == set(ALL_OBJECT_TYPE_IDS)
+    assert "/api/swagger.json" not in {request.url.path for request in nautobot.requests}
+
+
+async def test_an_installed_apps_list_endpoints_become_families(nautobot):
+    _app_routes(nautobot)
+    discovery = await _provider({"discover_app_models": True}).discover(context=_ctx("discover"))
+    assert set(discovery.mappings) == {*ALL_OBJECT_TYPE_IDS, APP_ID}
+    assert any("/api/plugins/broken/things/" in warning for warning in discovery.warnings)
+    mapping = discovery.mappings[APP_ID]
+    assert mapping.source["endpoint"] == "/api/plugins/floor-plan/floor-plans/"
+    assert mapping.source["delta"] == "true"
+    assert mapping.source["tenant_filter"] == "true"
+    assert mapping.name_field == "display"
+    assert dict(mapping.field_map) == {
+        "display": "display",
+        "x_size": "x_size",
+        "is_tile_movable": "is_tile_movable",
+        "x_axis_labels": "x_axis_labels",
+        "kind": "kind.value",
+        "location": "location.display",
+        "tags": "tags",
+        "custom_fields": "custom_fields",
+        "last_updated": "last_updated",
+    }
+    [spec] = [spec for spec in discovery.object_types if spec.id == APP_ID]
+    assert spec.group == "Nautobot app Floor Plan"
+    assert spec.display_name == "Floor Plan"
+    assert spec.field_schema["properties"]["x_size"] == {"type": ["integer", "null"]}
+
+
+async def test_a_schema_that_cannot_be_read_costs_only_the_app_families(nautobot):
+    _app_routes(nautobot)
+    nautobot.routes["/api/swagger.json"] = lambda request: httpx.Response(500, text="boom")
+    discovery = await _provider({"discover_app_models": True}).discover(context=_ctx("discover"))
+    assert set(discovery.mappings) == set(ALL_OBJECT_TYPE_IDS)
+    assert any("swagger.json" in warning for warning in discovery.warnings)
+
+
+async def test_an_app_family_is_read_from_the_mapping_discovery_returned(nautobot):
+    _app_routes(nautobot)
+    provider = _provider({"discover_app_models": True, "inventory_filter": {"tenant": "Contract"}})
+    mapping = (await provider.discover(context=_ctx("discover"))).mappings[APP_ID]
+    nautobot.routes["/api/plugins/floor-plan/floor-plans/"] = {
+        "results": [
+            {
+                "id": DEVICE_ID,
+                "display": "Floor Plan for Amsterdam DC",
+                "x_size": 4,
+                "kind": {"value": "grid", "label": "Grid"},
+                "location": {"id": LOCATION_ID, "display": "Amsterdam DC"},
+                "last_updated": "2026-12-01T10:00:00.000000Z",
+            }
+        ],
+        "next": None,
+    }
+    pages = [
+        page
+        async for page in provider.iter_object_pages(
+            APP_ID, context=_ctx(object_mapping=mapping, since="2026-12-01T10:00:00.000000Z")
+        )
+    ]
+    [obj] = pages[0]
+    assert obj.object_type == APP_ID
+    assert obj.name == "Floor Plan for Amsterdam DC"
+    assert obj.attributes["kind"] == "grid"
+    assert obj.attributes["location"] == "Amsterdam DC"
+    assert obj.source_version["marker"] == "2026-12-01T10:00:00.000000Z"
+    query = nautobot.query()
+    assert query["tenant"] == ["Contract"]
+    assert "last_updated__gte" in query
+    assert query["depth"] == ["1"]
+
+
+async def test_an_app_family_is_not_read_when_app_models_are_off(nautobot):
+    mapping = replace(
+        BY_ID["nautobot.device"].mapping,
+        object_type=APP_ID,
+        source={"endpoint": "/api/plugins/floor-plan/floor-plans/"},
+    )
+    with pytest.raises(InventoryProviderError):
+        await _provider().list_objects(APP_ID, context=_ctx(object_mapping=mapping))
+    assert nautobot.requests == []
+
+
+@pytest.mark.parametrize(
+    "endpoint", ["/api/dcim/devices/", "/api/users/tokens/", "https://evil.example/api/x/", ""]
+)
+async def test_a_stored_mapping_cannot_point_an_app_family_elsewhere(nautobot, endpoint):
+    mapping = replace(
+        BY_ID["nautobot.device"].mapping, object_type=APP_ID, source={"endpoint": endpoint}
+    )
+    with pytest.raises(InventoryProviderError):
+        await _provider({"discover_app_models": True}).list_objects(
+            APP_ID, context=_ctx(object_mapping=mapping)
+        )
+    assert nautobot.requests == []
+
+
+def test_rules_and_exemptions_may_name_app_families():
+    config = NautobotProviderConfig.model_validate(
+        {
+            "url": URL,
+            "token_ref": TOKEN_REF,
+            "inventory_filter": {
+                "tenant": "Contract",
+                "tenant_scope_exemptions": [APP_ID],
+                "queries": {APP_ID: [{"field": "location", "value": "Amsterdam DC"}]},
+            },
+        }
+    )
+    assert config.inventory_filter.tenant_scope_exemptions == [APP_ID]
+    with pytest.raises(ValidationError):
+        NautobotProviderConfig.model_validate(
+            {
+                "url": URL,
+                "token_ref": TOKEN_REF,
+                "inventory_filter": {"tenant_scope_exemptions": ["nautobot.app.floor-plan"]},
+            }
+        )

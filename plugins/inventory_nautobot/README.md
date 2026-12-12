@@ -40,6 +40,7 @@ picker.
 | `default_access_config` | no | `{}` | Access-config defaults applied to every device |
 | `inventory_filter` | no | `{}` | A tenant and filters per object type; see [Scoping what is read](#scoping-what-is-read) |
 | `public_url` | no | connection URL | Browser-accessible Nautobot base URL used for source links |
+| `discover_app_models` | no | `false` | Also offer the models of installed Nautobot apps as families; see [Families from Nautobot apps](#families-from-nautobot-apps) |
 | `page_size` | no | `100` | Records requested per API page (1–1000) |
 | `delta_grace_seconds` | no | `300` | How far behind the recorded marker a delta read starts |
 | `timeout_seconds` | no | `10` | Per-request timeout |
@@ -199,6 +200,33 @@ names. A device type's manufacturer is two levels down and is not read; the devi
 `device_type_display` (for example `Cisco C9300`), and the device type family has the
 manufacturer.
 
+## Families from Nautobot apps
+
+Nautobot apps (plugins) add models of their own under `/api/plugins/<app>/<model>/`.
+With `discover_app_models: true`, discovery offers each of them as a family
+`nautobot.app.<app>.<model>`, for example `nautobot.app.floor-plan.floor-plans`, grouped
+in the type picker as *Nautobot app <App>*. It is off by default, so a provider that does
+not set it offers exactly the built-in families.
+
+When `/api/status/` lists an installed app, discovery reads Nautobot's OpenAPI document
+(`/api/swagger.json`). That document is 15–20 MB and takes Nautobot several seconds to
+generate, so it gets a timeout of at least 120 seconds; it is not read when no app is
+installed. If it cannot be read, discovery still returns every built-in family, with a
+warning.
+
+An app family is generic. Each scalar property (text, number, boolean) becomes an
+attribute, a choice is stored as its value, a related object as its display name (rows
+are read at depth 1), and `tags`, `custom_fields` and `last_updated` are kept as on the
+built-in families. The schema does not say which model a related object is, so app
+families have no edges. A family whose endpoint filters on `last_updated` is read by
+delta; one that filters on `tenant` is scoped by `inventory_filter.tenant`, and any
+other is left out under a tenant unless listed in `tenant_scope_exemptions`.
+`inventory_filter` rules may name app families by their id.
+
+Reads go only to the app list endpoint discovery recorded; a stored mapping naming any
+other path is refused. Turning `discover_app_models` off stops the reads of app
+families, and the next discovery no longer offers them.
+
 ## Custom fields
 
 Discovery reads `/api/extras/custom-fields/` and adds each custom field to the families
@@ -229,7 +257,8 @@ browser reaches Nautobot at a different address than the API connection.
 
 ## Not yet
 
-- No schema-driven discovery: the catalogue is fixed, so plugin models are not offered.
+- App families carry no edges, and custom fields are not split out on them (they
+  stay in `custom_fields`).
 
 ## Tested releases
 

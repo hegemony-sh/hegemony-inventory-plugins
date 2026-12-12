@@ -21,6 +21,8 @@ import httpx
 
 URL = os.environ.get("NAUTOBOT_URL", "")
 TOKEN = os.environ.get("NAUTOBOT_TOKEN", "")
+#: The Nautobot apps the run enabled (run_nautobot_integration.py --app).
+APPS = frozenset(filter(None, os.environ.get("NAUTOBOT_APPS", "").split(",")))
 
 
 def client(token: str = TOKEN) -> httpx.Client:

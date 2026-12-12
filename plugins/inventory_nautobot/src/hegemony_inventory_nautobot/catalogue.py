@@ -142,6 +142,8 @@ class NautobotObjectType:
     #: a tenant scope reaches it. Set only where every supported release accepts it:
     #: a namespace has a tenant, but Nautobot 2.4 refuses the filter on namespaces.
     tenant_filter: bool = False
+    #: The heading in the type picker, where it is not the app's catalogue group.
+    group: str = ""
 
     @property
     def content_type(self) -> str:
@@ -170,7 +172,14 @@ class NautobotObjectType:
             display_name_field="display",
             field_map={name: attr.path for name, attr in self.attributes.items()},
             relationships=self.relationships,
-            source={"endpoint": self.endpoint, "base_query": self.base_query},
+            # Everything a read needs, for a family that exists only in a discovery: an
+            # app family is rebuilt from this mapping (see apps.py).
+            source={
+                "endpoint": self.endpoint,
+                "base_query": self.base_query,
+                "delta": "true" if self.delta else "false",
+                "tenant_filter": "true" if self.tenant_filter else "false",
+            },
         )
 
     @property
@@ -180,7 +189,7 @@ class NautobotObjectType:
             display_name=self.display_name,
             plural=self.plural,
             description=self.description,
-            group=f"Nautobot {APP_GROUPS.get(self.app, self.app.upper())}",
+            group=self.group or f"Nautobot {APP_GROUPS.get(self.app, self.app.upper())}",
             field_schema={
                 "type": "object",
                 "properties": {name: attr.schema for name, attr in self.attributes.items()},

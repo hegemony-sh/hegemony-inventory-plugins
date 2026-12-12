@@ -25,6 +25,7 @@ from tests.contract.inventory_contract import (
     ExpectedSite,
     InventoryProviderContract,
     context,
+    read_family,
 )
 from tests.integration import nautobot_seed
 from tests.inventory_fakes import FakePlatformServices
@@ -38,6 +39,7 @@ pytestmark = [
 ]
 
 PROVIDER_ID = "nautobot:contract"
+APP = "nautobot.app."
 TOKEN_REF = "{{ secret('vault://inventory/nautobot/token') }}"
 # A token Nautobot never issued, shaped like a real one.
 WRONG_TOKEN = "2" * 40
@@ -253,3 +255,47 @@ class TestNautobotProviderContract(InventoryProviderContract):
         assert [obj.external_id for obj in tenants] == [seeded.tenant]
         devices = await by_id.list_objects("nautobot.device", context=context(by_id, "preview"))
         assert len(devices) == len(seeded.devices)
+
+    @pytest.mark.skipif(
+        "nautobot_floor_plan" not in nautobot_seed.APPS,
+        reason="needs the nautobot_floor_plan app; see run_nautobot_integration.py --app",
+    )
+    async def test_an_installed_apps_models_are_offered_when_asked_for(self, seeded):
+        """App families come from Nautobot's own schema and read like any other family."""
+        plain = nautobot_provider(PROVIDER_ID)
+        discovery = await plain.discover(context=context(plain, "discover"))
+        assert not [type_id for type_id in discovery.mappings if type_id.startswith(APP)]
+
+        with nautobot_seed.client() as api:
+            floor_plan = nautobot_seed.create(
+                api,
+                "plugins/floor-plan/floor-plans/",
+                {
+                    "location": seeded.locations["ams01"],
+                    "x_size": 4,
+                    "y_size": 3,
+                    "tile_width": 100,
+                    "tile_depth": 100,
+                },
+            )
+        try:
+            provider = nautobot_provider(PROVIDER_ID, discover_app_models=True)
+            discovery = await provider.discover(context=context(provider, "discover"))
+            family = APP + "floor-plan.floor-plans"
+            assert family in discovery.mappings, sorted(discovery.mappings)
+            assert APP + "floor-plan.floor-plan-tiles" in discovery.mappings
+            mapping = discovery.mappings[family]
+            objects = await read_family(provider, family, discovery=discovery)
+            [obj] = [o for o in objects if o.external_id == floor_plan["id"]]
+            assert obj.attributes["x_size"] == 4
+            assert obj.attributes["is_tile_movable"] in {True, False}
+            assert "Amsterdam DC" in obj.attributes["location"]
+            one = await provider.get_object(
+                family,
+                floor_plan["id"],
+                context=context(provider, "get_object", object_mapping=mapping),
+            )
+            assert one.attributes == obj.attributes
+        finally:
+            with nautobot_seed.client() as api:
+                nautobot_seed.delete_all(api, "plugins/floor-plan/floor-plans/", [floor_plan["id"]])
