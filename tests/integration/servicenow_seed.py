@@ -130,13 +130,19 @@ ADAPTERS = (
     ("hgm-edge-rtr-2-ge0", "hgm-edge-rtr-2", "00:00:5e:00:53:02", "198.51.100.1"),
     ("hgm-core-sw-1-mgmt0", "hgm-core-sw-1", "00:00:5e:00:53:03", "2001:db8::2"),
 )
+#: (rack name, location, height in units)
+RACKS = (("hgm-rack-1", "yurakucho", "42"), ("hgm-rack-2", "ookayama", "24"))
 #: CI relationships, (parent, type, child): ServiceNow's own relationship types, by name.
 CONNECTS_TO = "Connects to::Connected by"
 DEPENDS_ON = "Depends on::Used by"
+IN_RACK = "In Rack::Rack contains"
 RELATIONSHIPS = (
     ("hgm-edge-rtr-1", CONNECTS_TO, "hgm-core-sw-1"),
     ("hgm-edge-rtr-2", CONNECTS_TO, "hgm-core-sw-1"),
     ("hgm-fw-1", DEPENDS_ON, "hgm-core-sw-1"),
+    ("hgm-edge-rtr-1", IN_RACK, "hgm-rack-1"),
+    ("hgm-core-sw-1", IN_RACK, "hgm-rack-1"),
+    ("hgm-edge-rtr-2", IN_RACK, "hgm-rack-2"),
 )
 #: (network name, subnet, router, location)
 NETWORKS = (
@@ -156,6 +162,7 @@ class Seeded:
     adapters: dict[str, str] = field(default_factory=dict)
     addresses: dict[str, str] = field(default_factory=dict)
     networks: dict[str, str] = field(default_factory=dict)
+    racks: dict[str, str] = field(default_factory=dict)
     relationship_types: dict[str, str] = field(default_factory=dict)
     #: By (parent, type, child) names.
     relationships: dict[tuple[str, str, str], str] = field(default_factory=dict)
@@ -305,11 +312,24 @@ def seed(api: httpx.Client, *, create: bool) -> Seeded:
             },
             key="ip_address",
         )
+    for name, site, units in RACKS:
+        seeded.racks[name] = table.ensure(
+            "cmdb_ci_rack",
+            name,
+            {
+                "rack_units": units,
+                "serial_number": f"SN-{name}",
+                "asset_tag": f"AT-{name}",
+                "install_status": INSTALLED,
+                "location": seeded.locations[site],
+            },
+        )
+    cis = {**seeded.devices, **seeded.racks}
     for parent, kind, child in RELATIONSHIPS:
         if kind not in seeded.relationship_types:
             seeded.relationship_types[kind] = table.existing("cmdb_rel_type", "name", kind)
         seeded.relationships[parent, kind, child] = table.ensure_relationship(
-            seeded.devices[parent], seeded.relationship_types[kind], seeded.devices[child]
+            cis[parent], seeded.relationship_types[kind], cis[child]
         )
     for name, subnet, router, site in NETWORKS:
         seeded.networks[name] = table.ensure(
@@ -338,8 +358,8 @@ def main() -> int:
         seeded = seed(api, create=True)
     print(
         f"{len(seeded.devices)} devices, {len(seeded.adapters)} adapters, "
-        f"{len(seeded.addresses)} addresses, {len(seeded.networks)} networks and "
-        f"{len(seeded.relationships)} relationships "
+        f"{len(seeded.addresses)} addresses, {len(seeded.networks)} networks, "
+        f"{len(seeded.racks)} racks and {len(seeded.relationships)} relationships "
         f"in {len(seeded.locations)} demo locations"
     )
     return 0

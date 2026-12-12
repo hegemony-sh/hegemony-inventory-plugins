@@ -54,6 +54,7 @@ LOCATIONS = "servicenow.location"
 ADAPTERS = "servicenow.network_adapter"
 ADDRESSES = "servicenow.ip_address"
 NETWORKS = "servicenow.ip_network"
+RACKS = "servicenow.rack"
 
 
 SYNTHETIC = [{"field": "name", "lookup": "starts_with", "value": seed.PREFIX}]
@@ -69,6 +70,7 @@ def _scope(seeded: seed.Seeded) -> dict[str, list[dict]]:
         DEVICES: SYNTHETIC,
         ADAPTERS: SYNTHETIC,
         NETWORKS: SYNTHETIC,
+        RACKS: SYNTHETIC,
         ADDRESSES: [{"field": "ip_address", "lookup": "one_of", "value": sorted(seeded.addresses)}],
         LOCATIONS: [
             {"field": "sys_id", "lookup": "one_of", "value": sorted(seeded.locations.values())}
@@ -138,6 +140,7 @@ def expected_inventory(seeded: seed.Seeded) -> ExpectedInventory:
             ADAPTERS: frozenset(seeded.adapters.values()),
             ADDRESSES: frozenset(seeded.addresses.values()),
             NETWORKS: frozenset(seeded.networks.values()),
+            RACKS: frozenset(seeded.racks.values()),
         },
     )
 
@@ -266,9 +269,11 @@ class TestServiceNowProviderContract(InventoryProviderContract):
             for o in devices
             for e in o.relationships
         }
+        cis = {**seeded.devices, **seeded.racks}
         for parent, kind, child in seed.RELATIONSHIPS:
             rel = kind.split("::")[0].lower().replace(" ", "_")
-            assert (parent, rel, DEVICES, seeded.devices[child]) in edges
+            target = RACKS if child in seeded.racks else DEVICES
+            assert (parent, rel, target, cis[child]) in edges
         router = await provider.get_object(
             DEVICES, seeded.devices["hgm-edge-rtr-1"], context=context(provider, "get_object")
         )
@@ -301,8 +306,26 @@ class TestServiceNowProviderContract(InventoryProviderContract):
         )
         [found] = [o for o in delta if o.name == parent]
         rel = kind.split("::")[0].lower().replace(" ", "_")
-        assert (rel, seeded.devices[child]) in {
+        assert (rel, {**seeded.devices, **seeded.racks}[child]) in {
             (e.rel, e.target_external_id) for e in found.relationships
+        }
+
+    async def test_a_rack_and_what_it_holds(self, seeded):
+        provider = servicenow_provider(seeded, ci_relationships=True)
+        rack = await provider.get_object(
+            RACKS, seeded.racks["hgm-rack-1"], context=context(provider, "get_object")
+        )
+        assert rack.attributes["rack_units"] == "42"
+        assert rack.attributes["class"] == "Rack"
+        assert rack.attributes["status"] == "Installed"
+        assert {e.rel: e.target_external_id for e in rack.relationships}["location"] == (
+            seeded.locations["yurakucho"]
+        )
+        switch = await provider.get_object(
+            DEVICES, seeded.devices["hgm-core-sw-1"], context=context(provider, "get_object")
+        )
+        assert ("in_rack", RACKS, seeded.racks["hgm-rack-1"]) in {
+            (e.rel, e.target_object_type, e.target_external_id) for e in switch.relationships
         }
 
     async def test_pages_read_everything_once(self, seeded):

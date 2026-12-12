@@ -30,7 +30,7 @@ guide.
 Create a user for Hegemony, or use an integration user, and give it read access:
 
 - `cmdb_read` to read configuration items (network gear, servers, adapters, addresses,
-  networks), models and companies;
+  networks, racks), models and companies;
 - read access to `cmn_location`, which most roles have (the test user has it through
   `itil`);
 - with `ci_relationships`, read access to `cmdb_rel_ci` and to `cmdb_rel_type`, whose
@@ -94,6 +94,7 @@ automatically when the object-type editor loads and before every sync.
 | `servicenow.network_adapter` | `cmdb_ci_network_adapter` | objects, with an edge to the network gear or server each belongs to |
 | `servicenow.ip_address` | `cmdb_ci_ip_address` | objects, with a `nic` edge to their adapter |
 | `servicenow.ip_network` | `cmdb_ci_ip_network` | objects, with a `router` edge |
+| `servicenow.rack` | `cmdb_ci_rack` | objects, with their height (`rack_units`) and units in use |
 | `servicenow.company` | `core_company` | objects: manufacturers, vendors, customers |
 | `servicenow.model` | `cmdb_model`, hardware models included | objects |
 
@@ -125,7 +126,7 @@ request to each of `cmdb_ci_netgear` and `cmdb_ci_server` for a class that is ne
 
 With `ci_relationships` set, each CI gets an edge to every CI it is the **parent** of
 in `cmdb_rel_ci`, when the child is in one of the CI families (network gear, servers,
-adapters, IP addresses, IP networks). The edge is named after the relationship type's
+adapters, IP addresses, IP networks, racks). The edge is named after the relationship type's
 parent side in snake case: `Depends on::Used by` becomes `depends_on`, `Connects
 to::Connected by` becomes `connects_to`. Two types that read the same from the parent
 (`Located in::Houses`, `Located In::Contains Room`) share a name. The child keeps no
@@ -133,6 +134,11 @@ edge back; the platform shows incoming edges. A type named like an attribute edg
 the family (`location`, `model`) would share that edge's name; ServiceNow ships none.
 These edges are not declared in the families' schemas, because the types are each
 instance's own.
+
+**Rack membership is a relationship.** ServiceNow keeps no rack column on network gear
+or servers; a CI in a rack is the parent of an `In Rack::Rack contains` relationship to
+it. With `ci_relationships`, such a CI has an `in_rack` edge to the `servicenow.rack`
+object.
 
 It is off by default because it costs requests and needs the read access above. For
 each page of CIs the provider reads the relationships whose parent is on the page,
@@ -252,7 +258,10 @@ provider.
 
 ## Not yet
 
-- VLANs, racks and other CI classes are not offered.
+- VLANs are not offered. The developer instance the provider is tested against has no
+  `cmdb_ci_vlan` table, only `cmdb_ci_lb_vlan`, a load balancer's VLAN, so no VLAN
+  family could be tested.
+- Other CI classes are not offered.
 - No domain separation handling: the provider reads in the user's own domain.
 
 ## Tested releases

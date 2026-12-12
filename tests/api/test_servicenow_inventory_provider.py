@@ -66,6 +66,7 @@ GEAR = f"{ID_PREFIX}network_gear"
 LOCATION = f"{ID_PREFIX}location"
 SERVER = f"{ID_PREFIX}server"
 ADAPTER = f"{ID_PREFIX}network_adapter"
+RACK = f"{ID_PREFIX}rack"
 #: Each class's parent class, as an instance's class hierarchy has it (for INSTANCEOF).
 SUPER_CLASS = {
     "cmdb_ci_ip_router": "cmdb_ci_netgear",
@@ -930,6 +931,7 @@ async def test_ci_relationships_become_edges_on_the_parent(servicenow):
             "cmdb_ci_network_adapter",
             "cmdb_ci_ip_address",
             "cmdb_ci_ip_network",
+            "cmdb_ci_rack",
         )
     )
     assert query == f"parentIN{_sid(1)},{_sid(2)}^{children}^ORDERBYsys_id"
@@ -959,6 +961,55 @@ async def test_ci_relationships_are_read_in_chunks_and_pages(servicenow, monkeyp
     # Page one (1-4) in two chunks of two, page two (5) in one; each read keyed in pages.
     assert sorted(set(parents)) == sorted({f"{_sid(1)},{_sid(2)}", f"{_sid(3)},{_sid(4)}", _sid(5)})
     assert any("sys_id>" in q for q in _relationship_queries(servicenow))
+
+
+IN_RACK = (_sid(0xD4), "In Rack::Rack contains")
+
+
+def _rack(n: int, **overrides: Any) -> dict[str, Any]:
+    row: dict[str, Any] = {
+        "sys_id": _sid(n),
+        "name": f"rack-{n}",
+        "sys_class_name": ("cmdb_ci_rack", "Rack"),
+        "install_status": ("1", "Installed"),
+        "location": (_sid(900), "Amsterdam DC"),
+        "company": (_sid(801), "Example Corp"),
+        "manufacturer": (_sid(800), "Example Racks"),
+        "model_id": (_sid(702), "42U"),
+        "serial_number": "RK-1",
+        "asset_tag": "",
+        "rack_units": "42",
+        "rack_units_in_use": "7",
+        "sys_updated_on": "2026-12-01 10:00:00",
+    }
+    row.update(overrides)
+    return row
+
+
+async def test_a_rack_maps_its_size_and_edges(servicenow):
+    servicenow.tables["cmdb_ci_rack"] = [_rack(50)]
+    [rack] = await _provider().list_objects(RACK, context=_ctx())
+    assert rack.name == "rack-50"
+    assert rack.attributes["rack_units"] == "42"
+    assert rack.attributes["rack_units_in_use"] == "7"
+    assert rack.attributes["class"] == "Rack"
+    assert rack.attributes["location"] == "Amsterdam DC"
+    assert {e.rel: e.target_external_id for e in rack.relationships} == {
+        "location": _sid(900),
+        "company": _sid(801),
+        "manufacturer": _sid(800),
+        "model": _sid(702),
+    }
+    assert rack.descriptive["provider_url"] == f"{URL}/cmdb_ci_rack.do?sys_id={_sid(50)}"
+
+
+async def test_gear_in_a_rack_has_an_in_rack_edge_to_it(servicenow):
+    servicenow.tables["cmdb_ci_netgear"] = [_gear(1)]
+    servicenow.tables["cmdb_ci_server"] = []
+    servicenow.tables["cmdb_ci_rack"] = [_rack(50)]
+    servicenow.tables["cmdb_rel_ci"] = [_relation(1, 1, 50, "cmdb_ci_rack", IN_RACK)]
+    [gear] = await _provider(RELATED).list_objects(GEAR, context=_ctx())
+    assert _edges(gear) == [("in_rack", RACK, _sid(50))]
 
 
 async def test_get_object_carries_its_ci_relationships(servicenow):

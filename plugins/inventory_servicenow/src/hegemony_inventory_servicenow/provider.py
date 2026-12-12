@@ -717,6 +717,11 @@ class ServiceNowInventoryProvider(InventoryProvider):
         """The family among ``candidates`` whose table holds ``class_name``, if any."""
         if not isinstance(class_name, str) or not _TABLE_NAME.match(class_name):
             return None
+        candidates = tuple(candidates)
+        # A class that is a family's own table needs no question.
+        for candidate in candidates:
+            if candidate.table == class_name:
+                return candidate
         for candidate in candidates:
             if await self._holds(reader, candidate.table, class_name, operation):
                 return candidate

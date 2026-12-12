@@ -398,6 +398,30 @@ OBJECT_TYPES: tuple[ServiceNowObjectType, ...] = (
         ),
     ),
     ServiceNowObjectType(
+        name="rack",
+        table="cmdb_ci_rack",
+        ci=True,
+        group="CMDB",
+        display_name="Rack",
+        plural="Racks",
+        description=(
+            "Racks (cmdb_ci_rack). What a rack holds is a CI relationship (In Rack): "
+            "with ci_relationships, the CI gets an in_rack edge to the rack."
+        ),
+        columns=("name", "location", "rack_units", "status"),
+        search_fields=("name", "serial_number", "asset_tag"),
+        attributes={
+            **_CI,
+            "serial_number": _value("serial_number"),
+            "asset_tag": _value("asset_tag"),
+            "manufacturer": _label("manufacturer"),
+            "model": _label("model_id"),
+            "rack_units": _value("rack_units"),
+            "rack_units_in_use": _value("rack_units_in_use"),
+        },
+        relationships=_HARDWARE_RELATIONSHIPS,
+    ),
+    ServiceNowObjectType(
         name="company",
         table="core_company",
         group="Foundation",
