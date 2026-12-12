@@ -467,7 +467,8 @@ OBJECT_TYPES: tuple[ServiceNowObjectType, ...] = (
 )
 
 #: How CI relationships are read: one row per relationship, the parent CI, the child
-#: CI and the child's class, and the type (``Depends on::Used by``) by its label.
+#: CI and the child's class, and the type (``Depends on::Used by``): its stored name, which
+#: no user's language changes, and its label for a type whose name cannot be read.
 RELATIONSHIPS = ServiceNowObjectType(
     name="ci_relationship",
     table="cmdb_rel_ci",
@@ -480,6 +481,7 @@ RELATIONSHIPS = ServiceNowObjectType(
         "child": _value("child"),
         "child_class": _value(f"child.{CLASS}"),
         "type": _label("type"),
+        "type_name": _value("type.name"),
     },
 )
 

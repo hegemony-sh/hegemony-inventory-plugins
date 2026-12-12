@@ -48,6 +48,7 @@ from __future__ import annotations
 import base64
 import builtins
 import re
+import unicodedata
 from collections.abc import AsyncGenerator, AsyncIterator, Iterable, Mapping
 from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass, field, replace
@@ -114,10 +115,12 @@ _CHILD_IS_A_CI = "^OR".join(f"child.{CLASS}INSTANCEOF{entry.table}" for entry in
 
 def _rel_name(type_label: Any) -> str | None:
     """A relationship type's parent side, in snake case: ``Depends on::Used by`` is
-    ``depends_on``. Two types that read the same from the parent share a name."""
+    ``depends_on``. Two types that read the same from the parent share a name. Accents
+    are folded first, so ``Hängt ab von`` is ``hangt_ab_von``, not ``h_ngt_ab_von``."""
     if not isinstance(type_label, str):
         return None
-    parent_side = type_label.split("::", 1)[0]
+    parent_side = unicodedata.normalize("NFKD", type_label.split("::", 1)[0])
+    parent_side = "".join(char for char in parent_side if not unicodedata.combining(char))
     name = re.sub(r"[^a-z0-9]+", "_", parent_side.lower()).strip("_")
     return name or None
 
@@ -640,7 +643,9 @@ class ServiceNowInventoryProvider(InventoryProvider):
                 async for rows in pages:
                     for row in rows:
                         parent, child = row.get("parent"), row.get("child")
-                        rel = _rel_name(row[DISPLAY].get("type"))
+                        # The stored name, not the label: a translated label would
+                        # rename every edge when the integration user's language changed.
+                        rel = _rel_name(row.get("type.name") or row[DISPLAY].get("type"))
                         if parent not in wanted or not rel:
                             continue
                         if not isinstance(child, str) or not _SYS_ID.match(child):

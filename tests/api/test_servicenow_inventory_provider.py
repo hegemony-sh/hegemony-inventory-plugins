@@ -849,6 +849,7 @@ def _relation(
         "child": (_sid(child), f"ci-{child}"),
         "child.sys_class_name": (child_class, child_class),
         "type": kind,
+        "type.name": (kind[1], kind[1]),
         "sys_updated_on": updated,
     }
 
@@ -897,6 +898,8 @@ def _relationship_queries(servicenow: MockTable) -> list[str]:
         ("IP Connection::IP Connection", "ip_connection"),
         ("Located In::Contains Room", "located_in"),
         ("Custom", "custom"),
+        ("Hängt ab von::Wird verwendet von", "hangt_ab_von"),
+        ("Ｆｅｅｄｓ::Fed by", "feeds"),
         ("::Used by", None),
         ("", None),
         (None, None),
@@ -904,6 +907,25 @@ def _relationship_queries(servicenow: MockTable) -> list[str]:
 )
 def test_a_relationship_type_is_named_after_its_parent_side(label, rel):
     assert _rel_name(label) == rel
+
+
+async def test_an_edge_is_named_after_the_types_stored_name_not_its_label(servicenow):
+    """A label in the integration user's language must not rename the edge."""
+    _related_cmdb(servicenow)
+    translated = (DEPENDS_ON[0], "Hängt ab von::Wird verwendet von")
+    servicenow.tables["cmdb_rel_ci"] = [
+        {
+            **_relation(1, 1, 3, "cmdb_ci_linux_server", translated),
+            "type.name": (DEPENDS_ON[1], DEPENDS_ON[1]),
+        },
+        # No stored name to read (a type the ACLs hide): the label it is.
+        {**_relation(2, 2, 3, "cmdb_ci_linux_server", translated), "type.name": ("", "")},
+    ]
+    found = await _provider(RELATED).list_objects(GEAR, context=_ctx())
+    assert [_edges(o) for o in found] == [
+        [("depends_on", SERVER, _sid(3))],
+        [("hangt_ab_von", SERVER, _sid(3))],
+    ]
 
 
 async def test_ci_relationships_are_not_read_unless_asked_for(servicenow):

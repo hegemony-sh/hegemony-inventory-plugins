@@ -129,7 +129,10 @@ in `cmdb_rel_ci`, when the child is in one of the CI families (network gear, ser
 adapters, IP addresses, IP networks, racks). The edge is named after the relationship type's
 parent side in snake case: `Depends on::Used by` becomes `depends_on`, `Connects
 to::Connected by` becomes `connects_to`. Two types that read the same from the parent
-(`Located in::Houses`, `Located In::Contains Room`) share a name. The child keeps no
+(`Located in::Houses`, `Located In::Contains Room`) share a name. The name comes from
+the type's stored name (`type.name`), not its label, so the integration user's language
+never renames an edge; accents are folded (`Hängt ab von` becomes `hangt_ab_von`). The
+label is used only when the stored name cannot be read. The child keeps no
 edge back; the platform shows incoming edges. A type named like an attribute edge of
 the family (`location`, `model`) would share that edge's name; ServiceNow ships none.
 These edges are not declared in the families' schemas, because the types are each
