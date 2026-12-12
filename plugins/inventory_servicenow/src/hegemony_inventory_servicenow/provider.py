@@ -52,7 +52,8 @@ import unicodedata
 from collections.abc import AsyncGenerator, AsyncIterator, Iterable, Mapping
 from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
 from time import monotonic
 from typing import Any, cast
 from urllib.parse import urlencode
@@ -123,6 +124,23 @@ def _rel_name(type_label: Any) -> str | None:
     parent_side = "".join(char for char in parent_side if not unicodedata.combining(char))
     name = re.sub(r"[^a-z0-9]+", "_", parent_side.lower()).strip("_")
     return name or None
+
+
+def _http_date(headers: Mapping[str, str]) -> str | None:
+    """A response's ``Date`` header as a ``YYYY-MM-DD HH:MM:SS`` time in UTC, or ``None``.
+
+    It is the instance's own clock, the one that stamps ``sys_updated_on``.
+    """
+    value = headers.get("date")
+    if not value:
+        return None
+    try:
+        moment = parsedate_to_datetime(value)
+    except (TypeError, ValueError, IndexError):
+        return None
+    if moment.tzinfo is None:
+        return None
+    return moment.astimezone(UTC).strftime(_STAMP_FORMAT)
 
 
 def _chunks(ids: builtins.list[str]) -> Iterable[builtins.list[str]]:
@@ -204,9 +222,11 @@ class _Reader:
     secrets: tuple[str | None, ...]
     #: Whether a family's table holds a class, by (table, class), for this operation.
     holds: dict[tuple[str, str], bool] = field(default_factory=dict)
+    #: ServiceNow's clock at this operation's first answer (``started``), in UTC.
+    clock: dict[str, str] = field(default_factory=dict)
 
     async def get(self, path: str, operation: str) -> HttpResponse:
-        return await self.http.request(
+        response = await self.http.request(
             path,
             operation,
             client=self.client,
@@ -214,6 +234,9 @@ class _Reader:
             send_token=False,
             secrets=self.secrets,
         )
+        if "started" not in self.clock and (started := _http_date(response.headers)):
+            self.clock["started"] = started
+        return response
 
 
 class ServiceNowInventoryProvider(InventoryProvider):
@@ -750,6 +773,11 @@ class ServiceNowInventoryProvider(InventoryProvider):
         """A page of records as descriptors, with each CI reference split by class.
 
         ``changed`` is a later marker for a CI whose relationships changed after it did.
+
+        With ``ci_relationships``, no CI's marker is later than the moment the read
+        started. A relationship saved during the read, after its parent was read, does
+        not move the parent's ``sys_updated_on``; were a CI saved later still handed
+        back as the marker, the next delta would start past that relationship.
         """
         if family.ci_reference is not None:
             column = family.ci_reference
@@ -764,8 +792,11 @@ class ServiceNowInventoryProvider(InventoryProvider):
             reader, family, [row["sys_id"] for row in rows], operation
         )
         changed = changed or {}
+        cap = reader.clock.get("started") if self.config.ci_relationships and family.ci else None
         return [
-            self._describe(family, row, edges.get(row["sys_id"], ()), changed.get(row["sys_id"]))
+            self._describe(
+                family, row, edges.get(row["sys_id"], ()), changed.get(row["sys_id"]), cap
+            )
             for row in rows
         ]
 
@@ -775,10 +806,12 @@ class ServiceNowInventoryProvider(InventoryProvider):
         record: Mapping[str, Any],
         edges: tuple[ObjectRelationship, ...] = (),
         later: str | None = None,
+        cap: str | None = None,
     ) -> ObjectDescriptor:
         """One record as a descriptor, with its link into ServiceNow, its marker and the
         ``edges`` its CI relationships make. ``later`` is a changed relationship's time,
-        the marker when it is later than the record's own."""
+        the marker when it is later than the record's own; ``cap`` is the latest marker
+        it may carry."""
         descriptor = map_record(record, family.mapping, provider_id=self.id)
         if edges:
             descriptor = replace(descriptor, relationships=(*descriptor.relationships, *edges))
@@ -796,6 +829,8 @@ class ServiceNowInventoryProvider(InventoryProvider):
             marker = None
         if later and (marker is None or later > marker):
             marker = later
+        if marker is not None and cap is not None and marker > cap:
+            marker = cap
         if marker is not None:
             descriptor = replace(
                 descriptor, source_version={**descriptor.source_version, "marker": marker}

@@ -192,6 +192,8 @@ class MockTable:
         #: Called with each query before it is answered, to change data mid-read.
         self.on_query: Any = None
         self.override: Any = None
+        #: The ``Date`` header of every answer, the instance's clock; none by default.
+        self.date: str | None = None
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -234,6 +236,8 @@ class MockTable:
                 shaped[column] = {"value": cell_value, "display_value": label}
             result.append(shaped)
         headers = {"X-Total-Count": str(len(rows))} if self.send_total else {}
+        if self.date:
+            headers["Date"] = self.date
         return httpx.Response(200, json={"result": result}, headers=headers)
 
     def queries(self) -> list[str]:
@@ -1132,6 +1136,41 @@ async def test_a_relationship_change_moves_its_parents_marker_past_it(servicenow
     # A full read does not look for changed relationships: each CI keeps its own time.
     full = await provider.list_objects(GEAR, context=_ctx())
     assert {o.name: o.source_version["marker"] for o in full} == {"edge-1": old, "edge-2": new}
+
+
+@pytest.mark.parametrize("since", [None, "2026-11-01 00:00:00"])
+async def test_with_relationships_no_marker_is_later_than_the_reads_start(servicenow, since):
+    """A relationship saved mid-read after its parent was read stays ahead of the marker."""
+    _related_cmdb(servicenow)
+    servicenow.tables["cmdb_ci_netgear"] = [
+        _gear(1, sys_updated_on="2026-12-01 09:00:00"),
+        # Saved while the read ran, after it started.
+        _gear(
+            2,
+            sys_class_name=("cmdb_ci_ip_switch", "IP Switch"),
+            sys_updated_on="2026-12-01 10:30:00",
+        ),
+    ]
+    for relation in servicenow.tables["cmdb_rel_ci"]:
+        relation["sys_updated_on"] = "2026-10-01 00:00:00"
+    servicenow.date = "Tue, 01 Dec 2026 10:00:00 GMT"
+    found = await _provider(RELATED).list_objects(GEAR, context=_ctx(since=since))
+    assert {o.name: o.source_version["marker"] for o in found} == {
+        "edge-1": "2026-12-01 09:00:00",
+        "edge-2": "2026-12-01 10:00:00",
+    }
+    # Without relationships nothing is read but the CIs: their own times stand.
+    found = await _provider().list_objects(GEAR, context=_ctx(since=since))
+    assert found[1].source_version["marker"] == "2026-12-01 10:30:00"
+
+
+@pytest.mark.parametrize("date", [None, "", "not a date", "Tue, 01 Dec 2026 10:00:00"])
+async def test_without_a_readable_clock_markers_are_left_alone(servicenow, date):
+    _related_cmdb(servicenow)
+    servicenow.tables["cmdb_ci_netgear"][1]["sys_updated_on"] = "2026-12-01 10:30:00"
+    servicenow.date = date
+    found = await _provider(RELATED).list_objects(GEAR, context=_ctx())
+    assert found[1].source_version["marker"] == "2026-12-01 10:30:00"
 
 
 async def test_a_full_read_does_not_look_for_changed_relationships(servicenow):
