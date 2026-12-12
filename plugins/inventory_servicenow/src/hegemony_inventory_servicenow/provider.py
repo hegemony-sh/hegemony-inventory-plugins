@@ -13,12 +13,13 @@ ServiceNow drops a condition on a column it does not know and answers with every
 so a rule may only name a column the family reads.
 
 **Pages are keyed, not offset.** Each page asks for ``sys_id > <last sys_id read>``,
-ordered by sys_id, from offset 0. With offsets, a record deleted during a read moved
+ordered by sys_id, with no offset. With offsets, a record deleted during a read moved
 every later one up a place and one live record was never read. ServiceNow leaves a row
 the user's ACLs (access control rules) hide out of a page without filling its place, so
 a page can be short, or empty, while more follow: ``X-Total-Count`` (rows matching the
-query before ACLs) says whether they do, and a read without it fails. A window the ACLs empty entirely is stepped
-past by offset, under the same key.
+query before ACLs) says whether they do, and a read without it fails. A window the ACLs
+empty entirely is asked for again under the same key, four times as wide, up to
+``MAX_WINDOW`` rows; past that the read fails.
 
 **Delta reads.** Every record carries ``sys_updated_on``, in UTC as
 ``YYYY-MM-DD HH:MM:SS``, which sorts as text in time order, and an encoded query reads a
@@ -81,6 +82,8 @@ _TABLE_NAME = re.compile(r"^[a-z0-9_]{1,80}$")
 #: ``sys_updated_on`` as the Table API gives its value: UTC, to the second.
 _STAMP = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
 _STAMP_FORMAT = "%Y-%m-%d %H:%M:%S"
+#: The widest window a read asks for: the Table API's documented default maximum.
+MAX_WINDOW = 10_000
 
 
 def _servicenow_detail(payload: Any) -> str | None:
@@ -124,6 +127,17 @@ def _prepare(row: Mapping[str, Any]) -> dict[str, Any]:
         labels[column] = label
     record[DISPLAY] = labels
     return record
+
+
+def _stamp(value: Any) -> str | None:
+    """``value`` when it is a real ``YYYY-MM-DD HH:MM:SS`` time, else ``None``."""
+    if not isinstance(value, str) or not _STAMP.match(value):
+        return None
+    try:
+        datetime.strptime(value, _STAMP_FORMAT)
+    except ValueError:  # 2026-02-30 has the shape of a date but is none
+        return None
+    return value
 
 
 def _earlier(marker: str, seconds: int) -> str:
@@ -333,7 +347,7 @@ class ServiceNowInventoryProvider(InventoryProvider):
         conditions.extend(rule.condition for rule in rules)
         # The platform hands back a marker this provider wrote. One it cannot read is
         # dropped rather than sent, so the read is a full one: more, never less.
-        if since and _STAMP.match(since):
+        if since and _stamp(since):
             conditions.append(f"{UPDATED}>={_earlier(since, self.config.delta_grace_seconds)}")
         return conditions
 
@@ -343,7 +357,6 @@ class ServiceNowInventoryProvider(InventoryProvider):
         conditions: Iterable[str],
         *,
         size: int,
-        offset: int = 0,
     ) -> str:
         params = {
             "sysparm_query": "^".join([*conditions, "ORDERBYsys_id"]),
@@ -351,7 +364,6 @@ class ServiceNowInventoryProvider(InventoryProvider):
             "sysparm_display_value": "all",
             "sysparm_exclude_reference_link": "true",
             "sysparm_limit": size,
-            "sysparm_offset": offset,
         }
         return f"{_TABLE}/{family.table}?{urlencode(params)}"
 
@@ -396,8 +408,7 @@ class ServiceNowInventoryProvider(InventoryProvider):
         size = size or self.config.page_size
         page_limit = self._services.limits.max_provider_pages
         after: str | None = None
-        offset = 0
-        window_total: int | None = None
+        window = size
         pages = 0
         while True:
             pages += 1
@@ -409,22 +420,8 @@ class ServiceNowInventoryProvider(InventoryProvider):
                     safe_details={"page": pages},
                 )
             keyed = conditions if after is None else [*conditions, f"sys_id>{after}"]
-            response = await reader.get(
-                self._list_path(family, keyed, size=size, offset=offset), operation
-            )
+            response = await reader.get(self._list_path(family, keyed, size=window), operation)
             rows = self._rows(response.data, operation, pages)
-            total = _total(response.headers.get("x-total-count"))
-            # Stepping past a window the ACLs emptied counts on nothing moving under the
-            # same key: a record created or deleted there shifts the next window, and a
-            # readable record could slip past unseen. A changed total shows it.
-            if offset and total != window_total:
-                raise self._http.error(
-                    ProviderErrorCode.PAGINATION_FAILED,
-                    "ServiceNow records changed while paging past records hidden by ACLs",
-                    operation,
-                    safe_details={"page": pages},
-                )
-            window_total = total
             fresh = []
             for row in rows:
                 ident = row["sys_id"]
@@ -439,6 +436,7 @@ class ServiceNowInventoryProvider(InventoryProvider):
                 fresh.append(row)
             if fresh:
                 yield fresh
+            total = _total(response.headers.get("x-total-count"))
             # Without a total, a short page cannot tell the end from rows the ACLs hid,
             # and ending there would leave live records unread: fail rather than guess.
             if total is None:
@@ -449,11 +447,22 @@ class ServiceNowInventoryProvider(InventoryProvider):
                     safe_details={"page": pages},
                 )
             # The query matched no more than this window held: nothing is left.
-            if total <= offset + size:
+            if total <= window:
                 return
-            # A key that moved starts its window again; a window the ACLs emptied
-            # is stepped past under the same key.
-            offset = 0 if fresh else offset + size
+            if fresh:
+                window = size
+                continue
+            # The ACLs hid the whole window. Ask again under the same key with a wider
+            # one, never by offset: a record created or deleted in front of an offset
+            # moves every later one, and a readable record could slip past unseen.
+            if window >= MAX_WINDOW:
+                raise self._http.error(
+                    ProviderErrorCode.PAGINATION_FAILED,
+                    f"ServiceNow ACLs hide more than {MAX_WINDOW} records in a row",
+                    operation,
+                    safe_details={"page": pages},
+                )
+            window = min(window * 4, MAX_WINDOW)
 
     async def list_objects(
         self,
@@ -549,7 +558,7 @@ class ServiceNowInventoryProvider(InventoryProvider):
             descriptor, descriptive={**descriptor.descriptive, "provider_url": link}
         )
         marker = record.get(UPDATED)
-        if isinstance(marker, str) and _STAMP.match(marker):
+        if isinstance(marker, str) and _stamp(marker):
             descriptor = replace(
                 descriptor, source_version={**descriptor.source_version, "marker": marker}
             )

@@ -54,13 +54,13 @@ secret picker.
 | `secret_ref` | yes | — | Secret **reference** to the password, token or key, e.g. `{{ secret('vault://servicenow/password') }}` — never the raw value |
 | `verify_tls` | no | `true` | Verify the TLS certificate |
 | `status_map` | no | built-in | Maps an install status label (compared in lower case) to a maintenance state: `active`, `maintenance` or `disabled` |
-| `field_map` | no | `{}` | Maps credential references (`access_config.*`) to attribute paths |
+| `field_map` | no | `{}` | Maps credential references (`access_config.*_ref`) to attribute paths. `access_config.ssh.allow_legacy_ssh` is refused: ServiceNow sends every column as text and the flag needs a boolean, so set it in `default_access_config` |
 | `default_access_config` | no | `{}` | Access-config defaults applied to every device |
 | `inventory_filter` | no | `{}` | Filters per object type; see [Scoping what is read](#scoping-what-is-read) |
 | `public_url` | no | `url` | Browser-accessible instance URL used for source links |
 | `page_size` | no | `100` | Records requested per page (1–1000) |
 | `delta_grace_seconds` | no | `300` | How far before the last marker a delta read starts; see [Delta reads](#delta-reads) |
-| `timeout_seconds` | no | `10` | Per-request timeout |
+| `timeout_seconds` | no | `10` | Longest wait for each step of a request (connecting, each chunk of the answer), not for the whole request: a slow answer that keeps sending can take longer |
 | `max_response_bytes` | no | `67108864` | Largest response body this provider will read |
 
 Minimal config:
@@ -131,7 +131,8 @@ The default `status_map`, by install status label:
 |---|---|
 | `Retired`, `Absent`, `Stolen` | `disabled` |
 | `In Maintenance`, `In Stock`, `On Order`, `Pending Install`, `Pending Repair` | `maintenance` |
-| anything else, or no status | *(left alone)* |
+| any other label, such as `Installed` | `active` |
+| no status at all | *(left alone)* |
 
 ### Locations become the site tree
 

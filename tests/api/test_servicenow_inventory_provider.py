@@ -31,7 +31,11 @@ from hegemony_inventory_sdk import (
     ResourceType,
     validate_object_type_id,
 )
-from hegemony_inventory_servicenow import _http, build_servicenow_provider
+from hegemony_inventory_servicenow import (
+    _http,
+    build_servicenow_provider,
+    provider as provider_module,
+)
 from hegemony_inventory_servicenow.bindings import bindings_for
 from hegemony_inventory_servicenow.catalogue import (
     ALL_OBJECT_TYPE_IDS,
@@ -197,6 +201,9 @@ class MockTable:
     def offsets(self) -> list[int]:
         return [int(r.url.params.get("sysparm_offset", "0")) for r in self.requests]
 
+    def limits(self) -> list[int]:
+        return [int(r.url.params["sysparm_limit"]) for r in self.requests]
+
 
 @pytest.fixture
 def servicenow(monkeypatch) -> MockTable:
@@ -274,6 +281,31 @@ def test_devices_and_sites_are_families_and_delta_is_declared():
 )
 def test_bad_config_is_refused(config):
     with pytest.raises(ValidationError):
+        ServiceNowProviderConfig.model_validate(config)
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        ({"url": "https://admin:pw@sn.example.com"}, "url may not hold"),
+        ({"public_url": "https://admin@sn.example.com"}, "public_url may not hold"),
+        ({"field_map": {"access_config.ssh.allow_legacy_ssh": "flag"}}, "needs a boolean"),
+        (
+            {
+                "inventory_filter": {
+                    "queries": {
+                        GEAR: [{"field": "name", "lookup": "starts_with", "value": "hgm-"}],
+                        f"{GEAR} ": [{"field": "install_status", "value": "1"}],
+                    }
+                }
+            },
+            "more than once",
+        ),
+    ],
+)
+def test_config_that_would_leak_or_drop_a_rule_is_refused(extra, message):
+    config = {"url": URL, "username": USERNAME, "secret_ref": SECRET_REF, **extra}
+    with pytest.raises(ValidationError, match=message):
         ServiceNowProviderConfig.model_validate(config)
 
 
@@ -454,7 +486,9 @@ async def test_a_delta_read_starts_a_grace_window_before_the_marker(servicenow):
     assert [o.source_version["marker"] for o in exact] == ["2026-12-01 10:00:00"]
 
 
-@pytest.mark.parametrize("since", ["2026-12-01T10:00:00Z", "x^NQname=y", "yesterday"])
+@pytest.mark.parametrize(
+    "since", ["2026-12-01T10:00:00Z", "x^NQname=y", "yesterday", "2026-02-30 10:00:00"]
+)
 async def test_a_marker_it_did_not_write_reads_everything(servicenow, since):
     servicenow.tables["cmdb_ci_netgear"] = [_gear(1), _gear(2)]
     found = await _provider().list_objects(GEAR, context=_ctx(since=since))
@@ -503,31 +537,45 @@ async def test_a_short_page_hidden_by_acls_does_not_end_the_read(servicenow):
     assert [o.name for o in found] == ["edge-1", "edge-3", "edge-4", "edge-5", "edge-6"]
 
 
-async def test_a_window_the_acls_empty_is_stepped_past_by_offset(servicenow):
+async def test_a_window_the_acls_empty_is_asked_for_again_wider(servicenow):
     servicenow.tables["cmdb_ci_netgear"] = [_gear(n) for n in range(1, 8)]
     servicenow.hidden = {_sid(3), _sid(4)}
     found = await _provider({"page_size": 2}).list_objects(GEAR, context=_ctx())
     assert [o.name for o in found] == ["edge-1", "edge-2", "edge-5", "edge-6", "edge-7"]
-    assert servicenow.offsets() == [0, 0, 2, 0]
+    assert servicenow.offsets() == [0, 0, 0]
+    assert servicenow.limits() == [2, 2, 8]
 
 
-async def test_a_record_deleted_while_stepping_past_hidden_ones_fails_the_read(servicenow):
-    """Records 1-2 are hidden; deleting 1 before offset 2 is read would hide live 3."""
+@pytest.mark.parametrize("created", [False, True], ids=["deleted", "deleted-and-created"])
+async def test_records_changed_behind_hidden_ones_never_hide_a_readable_one(servicenow, created):
+    """1-2 are hidden; 1 goes (and 6 comes) before the next request: 3 must still be read."""
     rows = [_gear(n) for n in range(1, 6)]
     servicenow.tables["cmdb_ci_netgear"] = rows
     servicenow.hidden = {_sid(1), _sid(2)}
     seen: list[str] = []
 
-    def delete_first_after_page_one(query: str) -> None:
+    def change_after_page_one(query: str) -> None:
         seen.append(query)
         if len(seen) == 2:
             rows.pop(0)
+            if created:
+                rows.append(_gear(6))
 
-    servicenow.on_query = delete_first_after_page_one
+    servicenow.on_query = change_after_page_one
+    found = await _provider({"page_size": 2}).list_objects(GEAR, context=_ctx())
+    expected = [3, 4, 5, 6] if created else [3, 4, 5]
+    assert [o.name for o in found] == [f"edge-{n}" for n in expected]
+    assert set(servicenow.offsets()) == {0}
+
+
+async def test_acls_hiding_more_than_the_widest_window_fail_the_read(servicenow, monkeypatch):
+    monkeypatch.setattr(provider_module, "MAX_WINDOW", 8)
+    servicenow.tables["cmdb_ci_netgear"] = [_gear(n) for n in range(1, 21)]
+    servicenow.hidden = {_sid(n) for n in range(1, 20)}
     with pytest.raises(InventoryProviderError) as raised:
         await _provider({"page_size": 2}).list_objects(GEAR, context=_ctx())
     assert raised.value.envelope.code == ProviderErrorCode.PAGINATION_FAILED
-    assert servicenow.offsets() == [0, 2]
+    assert servicenow.limits() == [2, 8]
 
 
 async def test_records_out_of_sys_id_order_fail_the_read(servicenow):
@@ -581,10 +629,20 @@ async def test_a_limit_reads_no_more_than_it_shows(servicenow):
     ],
 )
 async def test_a_malformed_list_fails_the_read(servicenow, body):
-    servicenow.override = lambda request: httpx.Response(200, json=body)
+    # With a total that ends the read, only the shape of the answer can fail it.
+    headers = {"X-Total-Count": "0"}
+    servicenow.override = lambda request: httpx.Response(200, json=body, headers=headers)
     with pytest.raises(InventoryProviderError) as raised:
         await _provider().list_objects(GEAR, context=_ctx())
     assert raised.value.envelope.code == ProviderErrorCode.PAGINATION_FAILED
+    assert "X-Total-Count" not in raised.value.envelope.message
+
+
+async def test_an_empty_list_with_a_total_is_an_empty_read(servicenow):
+    servicenow.override = lambda request: httpx.Response(
+        200, json={"result": []}, headers={"X-Total-Count": "0"}
+    )
+    assert await _provider().list_objects(GEAR, context=_ctx()) == []
 
 
 # -- mapping and single reads ---------------------------------------------------------

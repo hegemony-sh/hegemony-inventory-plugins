@@ -8,7 +8,8 @@
 The data was put there by ``tests/integration/servicenow_seed.py``; this module only
 looks it up and reads it. The instance holds ServiceNow's demo data too, so the
 provider under test is scoped by filters to the seeded records and the demo locations
-they sit in: the scoping is part of what is tested.
+they sit in: the scoping is part of what is tested. Servers, companies and models are
+not seeded and are read in full: the demo data has a few hundred of each.
 """
 
 from __future__ import annotations
@@ -59,7 +60,11 @@ SYNTHETIC = [{"field": "name", "lookup": "starts_with", "value": seed.PREFIX}]
 
 
 def _scope(seeded: seed.Seeded) -> dict[str, list[dict]]:
-    """Filters that leave the seeded records and their demo locations, and nothing else."""
+    """Filters that leave the seeded records and their demo locations.
+
+    Servers, companies and models have no filter: nothing is seeded there, and the
+    contract reads every family, so they are read in full.
+    """
     return {
         DEVICES: SYNTHETIC,
         ADAPTERS: SYNTHETIC,

@@ -28,16 +28,16 @@ DEFAULT_STATUS_MAP = {
     "pending repair": "maintenance",
 }
 
-#: The ``field_map`` keys an operator may set: credential-reference and access-flag
-#: paths into a device's stored attributes. No CMDB column holds these out of the box,
-#: so none is set by default.
+#: The ``field_map`` keys an operator may set: credential-reference paths into a
+#: device's stored attributes. No CMDB column holds these out of the box, so none is set
+#: by default. Access flags are not among them: the platform takes a flag only from a
+#: stored boolean, and ServiceNow sends every column as text.
 FIELD_MAP_KEYS = frozenset(
     {
         "access_config.ssh.username_ref",
         "access_config.ssh.password_ref",
         "access_config.enable.password_ref",
         "access_config.ssh.private_key_ref",
-        "access_config.ssh.allow_legacy_ssh",
     }
 )
 
@@ -144,6 +144,8 @@ class ServiceNowInventoryFilter(BaseModel):
         normalized: dict[str, list[ServiceNowFilterRule]] = {}
         invalid: list[str] = []
         unknown: list[str] = []
+        duplicate: list[str] = []
+        seen: set[str] = set()
         for object_type, rules in value.items():
             key = str(object_type).strip()
             family = BY_ID.get(key)
@@ -155,8 +157,17 @@ class ServiceNowInventoryFilter(BaseModel):
             unknown.extend(
                 f"{key}.{rule.field}" for rule in rules if rule.field not in family.columns_read
             )
+            # Two spellings of one family would each overwrite the other's rules, and
+            # the read would lose the conditions of the first: refused.
+            if key in seen:
+                duplicate.append(key)
+            seen.add(key)
             if rules:
                 normalized[key] = rules
+        if duplicate:
+            raise ValueError(
+                f"filter queries name an object type more than once: {', '.join(sorted(duplicate))}"
+            )
         if invalid:
             raise ValueError(
                 "filter queries name object types this provider does not serve: "
@@ -334,6 +345,12 @@ class ServiceNowProviderConfig(BaseModel):
             stripped_key, stripped_path = str(key).strip(), str(path).strip()
             if not stripped_key or not stripped_path:
                 continue
+            if stripped_key == "access_config.ssh.allow_legacy_ssh":
+                raise ValueError(
+                    "field_map cannot set access_config.ssh.allow_legacy_ssh: ServiceNow "
+                    "sends every column as text and the flag needs a boolean; set it in "
+                    "default_access_config"
+                )
             if stripped_key not in FIELD_MAP_KEYS:
                 raise ValueError(f"field_map has unknown key: {stripped_key}")
             normalized[stripped_key] = stripped_path
@@ -345,6 +362,11 @@ class ServiceNowProviderConfig(BaseModel):
             raise ValueError("basic authentication needs username")
         if self.url.scheme != "https" and not self.allow_insecure_auth:
             raise ValueError("url must be https://, or set allow_insecure_auth")
+        # A URL is shown in the configuration and in every object's link: a credential
+        # in one would be shown with it. Credentials come from secret_ref only.
+        for name, url in (("url", self.url), ("public_url", self.public_url)):
+            if url is not None and (url.username or url.password):
+                raise ValueError(f"{name} may not hold a user name or password; use secret_ref")
         return self
 
     def safe_config(self) -> dict[str, Any]:

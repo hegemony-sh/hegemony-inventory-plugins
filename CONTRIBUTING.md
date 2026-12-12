@@ -272,7 +272,9 @@ runs nightly and by hand, on `main` only, because its credentials
 environment. The variable `SERVICENOW_URL` there points it at another instance. It runs
 the seed first, which puts back anything missing or changed: a developer instance is
 wiped when it is reclaimed. A developer instance also sleeps when idle; the seed step
-then fails with a message to wake it at developer.servicenow.com.
+then fails with a message to wake it at developer.servicenow.com. Without both
+credentials it seeds and tests nothing: the run passes with a notice saying so, so a
+green run is a passed contract only when that notice is absent.
 
 Locally, with a user that has `itil` (to seed) or `cmdb_read` (to test):
 
