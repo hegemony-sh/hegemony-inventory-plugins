@@ -1,3 +1,30 @@
+## [0.10.0](https://github.com/hegemony-sh/hegemony-inventory-plugins/compare/v0.9.0...v0.10.0) (2026-12-12)
+
+### Features
+
+* **servicenow:** add a ServiceNow CMDB inventory provider ([70e09bf](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/70e09bfac9f3bda37543be858de7438be70fa145))
+
+### Bug Fixes
+
+* **http:** bound a refusal's wire bytes and retry an unset secret ([7edfd14](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/7edfd141a4e3a29788830c0de90217423e0079ad))
+* **http:** mask a whole secret however short it is ([81c7681](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/81c7681d298ddb31b2380cc05f431b21563a431e))
+* **servicenow:** keep Basic passwords and guard ACL offset steps ([b68a1ad](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/b68a1ad45bc8cf19c45925df4ddabe711cccfcbf))
+* **servicenow:** refuse javascript: values and reads without a total ([2594b6e](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/2594b6e494db78c47938521283761ae1b634cd6d))
+* **servicenow:** widen ACL-hidden windows and tighten config checks ([a36d9f2](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/a36d9f2d1e869fc94c6c6dd076e728df2da7a073))
+
+
+### Package versions at this tag
+
+| Package | Version | Published by this release |
+| --- | --- | --- |
+| `hegemony-inventory-sdk` | 0.6.3 |  |
+| `hegemony-inventory-netbox` | 0.10.0 | yes |
+| `hegemony-inventory-git` | 0.6.3 |  |
+| `hegemony-inventory-nautobot` | 0.10.0 | yes |
+| `hegemony-inventory-glpi` | 0.10.0 | yes |
+| `hegemony-inventory-jira` | 0.10.0 | yes |
+| `hegemony-inventory-servicenow` | 0.10.0 | yes |
+
 ## [0.9.0](https://github.com/hegemony-sh/hegemony-inventory-plugins/compare/v0.8.0...v0.9.0) (2026-12-11)
 
 ### Features

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.10.0 (2026-12-12)
+
+### Bug fixes
+
+- bound a refusal's wire bytes and retry an unset secret (7edfd14)
+- mask a whole secret however short it is (81c7681)
+
+
 ## 0.9.0 (2026-12-11)
 
 ### Bug fixes
