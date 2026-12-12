@@ -1442,3 +1442,79 @@ async def test_a_single_object_read_ignores_the_marker(assets):
     )
     assert found.external_id == "13"
     assert "Updated" not in assets.queries()[-1]
+
+
+# -- references to child object types ---------------------------------------------------
+
+
+@pytest.fixture
+def child_types(monkeypatch):
+    """Location has a child type in HNET, Data Center."""
+    monkeypatch.setitem(
+        TYPES, "34", [*TYPES["34"], {"id": "18", "name": "Data Center", "parentObjectTypeId": "12"}]
+    )
+    monkeypatch.setitem(ATTRIBUTES, "18", [_attr(50, "Name")])
+
+
+def _location_ref(ident: str, type_id: str | None, schema: str = "34") -> dict[str, Any]:
+    target: dict[str, Any] = {"id": ident, "label": f"site-{ident}"}
+    if type_id is not None:
+        target["objectType"] = {"id": type_id, "objectSchemaId": schema}
+    return _values(17, {"referencedObject": target})
+
+
+async def test_an_edge_to_an_object_of_a_child_type_names_the_child_family(assets, child_types):
+    """A Location attribute may hold a Data Center, which is not in the location family."""
+    mapping = await _mapping()
+    assets.objects["15"] = [
+        _device(1, attributes=[_location_ref("7", "18")]),
+        _device(2, attributes=[_location_ref("3", "12")]),
+        # Without the referenced object's type, the attribute's own family stands.
+        _device(3, attributes=[_location_ref("3", None)]),
+        # A type no schema the account sees has: likewise.
+        _device(4, attributes=[_location_ref("9", "77", schema="99")]),
+    ]
+    provider = _provider()
+    found = await provider.list_objects(
+        "jira.hnet.network_device", context=_ctx(object_mapping=mapping)
+    )
+    edges = {
+        d.external_id: [
+            (r.rel, r.target_object_type, r.target_external_id) for r in d.relationships
+        ]
+        for d in found
+    }
+    assert edges == {
+        "1": [("location", "jira.hnet.data_center", "7")],
+        "2": [("location", "jira.hnet.location", "3")],
+        "3": [("location", "jira.hnet.location", "3")],
+        "4": [("location", "jira.hnet.location", "9")],
+    }
+    # A single read names the same family as the listing.
+    one = await provider.get_object(
+        "jira.hnet.network_device", "1", context=_ctx(object_mapping=mapping)
+    )
+    assert [r.target_object_type for r in one.relationships] == ["jira.hnet.data_center"]
+
+
+async def test_edges_to_the_named_type_cost_no_lookups(assets, child_types):
+    mapping = await _mapping()
+    assets.objects["15"] = [_device(i, attributes=[_location_ref("3", "12")]) for i in (1, 2)]
+    assets.requests.clear()
+    await _provider().list_objects("jira.hnet.network_device", context=_ctx(object_mapping=mapping))
+    assert not [r for r in assets.requests if "objecttypes/flat" in r.url.path]
+    assert not [r for r in assets.requests if "objectschema/list" in r.url.path]
+
+
+async def test_child_types_are_looked_up_once_per_read(assets, child_types):
+    mapping = await _mapping()
+    assets.objects["15"] = [_device(i, attributes=[_location_ref("7", "18")]) for i in (1, 2, 3)]
+    assets.requests.clear()
+    pages = [
+        page
+        async for page in _provider({"page_size": 1}).iter_object_pages(
+            "jira.hnet.network_device", context=_ctx(object_mapping=mapping)
+        )
+    ]
+    assert len(pages) == 3
+    assert len([r for r in assets.requests if "objecttypes/flat" in r.url.path]) == 1

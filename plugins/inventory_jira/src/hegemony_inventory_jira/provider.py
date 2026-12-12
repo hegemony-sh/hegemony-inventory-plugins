@@ -20,9 +20,9 @@ object id. Pages are taken by offset until Assets says the last one was read; an
 created during a read lands on the last page, and one read twice is kept once.
 
 **Records.** An object's attributes are keyed by name (see :mod:`.naming`). A reference
-attribute stores the referenced object's label and makes an edge to its id; a status
-stores the status name. Only the first referenced object of a multi-valued reference
-makes an edge.
+attribute stores the referenced object's label and makes an edge to its id, in the
+family of the referenced object's own type; a status stores the status name. Only the
+first referenced object of a multi-valued reference makes an edge.
 
 **Delta reads.** Every object carries ``updated``, an ISO 8601 time with its zone. Its
 UTC spelling to the millisecond is the object's marker, and a delta read adds
@@ -279,6 +279,8 @@ def _record(item: Mapping[str, Any], attributes: Iterable[_Attribute]) -> dict[s
         attribute.key: [] if attribute.many else None for attribute in by_id.values()
     }
     refs: dict[str, str | None] = {}
+    #: The object type of each edge's target, as (type id, schema id), when Assets says.
+    ref_types: dict[str, tuple[str, str]] = {}
     entries = item.get("attributes")
     for entry in entries if isinstance(entries, list) else []:
         if not isinstance(entry, Mapping):
@@ -298,10 +300,14 @@ def _record(item: Mapping[str, Any], attributes: Iterable[_Attribute]) -> dict[s
             targets = [
                 target
                 for raw in raws
-                if isinstance(raw.get("referencedObject"), Mapping)
-                and (target := _digits(raw["referencedObject"].get("id")))
+                if isinstance(target := raw.get("referencedObject"), Mapping)
+                and _digits(target.get("id"))
             ]
-            refs[attribute.key] = targets[0] if targets else None
+            first = targets[0] if targets else None
+            refs[attribute.key] = _digits(first.get("id")) if first else None
+            kind = first.get("objectType") if first else None
+            if isinstance(kind, Mapping) and (type_id := _digits(kind.get("id"))):
+                ref_types[attribute.key] = (type_id, _digits(kind.get("objectSchemaId")) or "")
     return {
         "id": _digits(item.get("id")),
         "object_key": _text(item.get("objectKey")),
@@ -310,6 +316,7 @@ def _record(item: Mapping[str, Any], attributes: Iterable[_Attribute]) -> dict[s
         "updated": _text(item.get("updated")),
         "attrs": attrs,
         "refs": refs,
+        "ref_types": ref_types,
     }
 
 
@@ -804,12 +811,13 @@ class JiraInventoryProvider(InventoryProvider):
             family = family or await self._resolve(reader, object_type, context)
             attributes = await self._type_attributes(reader, family.type_id, context.operation)
             aql = self._aql(family, attributes, query, context.operation, since=context.since)
+            catalogue = _Catalogue(self, reader, context.operation)
             # A preview reads no more than it shows.
             size = min(limit, self.config.page_size) if limit else None
             pages = self._pages(reader, aql, attributes, context.operation, size=size)
             async with aclosing(pages):
                 async for records in pages:
-                    items.extend(self._describe(family, record) for record in records)
+                    items.extend(await self._descriptors(catalogue, family, attributes, records))
                     if limit is not None and len(items) >= limit:
                         return items[:limit]
         return items
@@ -829,10 +837,11 @@ class JiraInventoryProvider(InventoryProvider):
             family = family or await self._resolve(reader, object_type, context)
             attributes = await self._type_attributes(reader, family.type_id, context.operation)
             aql = self._aql(family, attributes, query, context.operation, since=context.since)
+            catalogue = _Catalogue(self, reader, context.operation)
             pages = self._pages(reader, aql, attributes, context.operation)
             async with aclosing(pages):
                 async for records in pages:
-                    yield [self._describe(family, record) for record in records]
+                    yield await self._descriptors(catalogue, family, attributes, records)
 
     async def get_object(
         self, object_type: str, external_id: str, *, context: ProviderCallContext
@@ -854,11 +863,14 @@ class JiraInventoryProvider(InventoryProvider):
             attributes = await self._type_attributes(reader, family.type_id, context.operation)
             aql = self._aql(family, attributes, None, context.operation, object_id=number)
             response = await reader.aql(aql, 0, 1, context.operation)
-        items = self._objects(response.data, context.operation, 1)
-        match = next((item for item in items if _digits(item.get("id")) == number), None)
-        if match is None:
-            raise self._not_found(object_type, identifier, context.operation)
-        return self._describe(family, self._record(match, attributes, context.operation))
+            items = self._objects(response.data, context.operation, 1)
+            match = next((item for item in items if _digits(item.get("id")) == number), None)
+            if match is None:
+                raise self._not_found(object_type, identifier, context.operation)
+            record = self._record(match, attributes, context.operation)
+            catalogue = _Catalogue(self, reader, context.operation)
+            [descriptor] = await self._descriptors(catalogue, family, attributes, [record])
+        return descriptor
 
     def _not_found(
         self, object_type: str, identifier: str, operation: str
@@ -869,9 +881,52 @@ class JiraInventoryProvider(InventoryProvider):
             operation,
         )
 
-    def _describe(self, family: _Family, record: Mapping[str, Any]) -> ObjectDescriptor:
+    async def _descriptors(
+        self,
+        catalogue: _Catalogue,
+        family: _Family,
+        attributes: Iterable[_Attribute],
+        records: Iterable[Mapping[str, Any]],
+    ) -> builtins.list[ObjectDescriptor]:
+        """A page of records as descriptors, each edge naming its target's own family.
+
+        A reference attribute names one object type, and discovery points its edge into
+        that type's family. Assets also lets it hold an object of a child type, which
+        is in a family of its own; Assets says which type the referenced object has, so
+        such an edge names that type's family. A type no configured lookup can name
+        (its schema is not visible) keeps the attribute's family.
+        """
+        records = builtins.list(records)
+        declared = {a.key: a.ref_type_id for a in attributes if a.kind == "ref"}
+        families: dict[str, str] = {}
+        asked: set[str] = set()
+        for record in records:
+            for key, (type_id, schema_id) in record["ref_types"].items():
+                if type_id == declared.get(key) or type_id in asked or not schema_id:
+                    continue
+                asked.add(type_id)
+                if found := await catalogue.family_of(type_id, schema_id):
+                    families[type_id] = found
+        return [self._describe(family, record, families) for record in records]
+
+    def _describe(
+        self,
+        family: _Family,
+        record: Mapping[str, Any],
+        families: Mapping[str, str] | None = None,
+    ) -> ObjectDescriptor:
         """One record as a descriptor, with its link into Jira's Assets UI and marker."""
         descriptor = map_record(record, family.mapping, provider_id=self.id)
+        ref_types: Mapping[str, tuple[str, str]] = record.get("ref_types") or {}
+        if families and ref_types:
+            edges = tuple(
+                replace(edge, target_object_type=target)
+                if edge.rel in ref_types
+                and (target := families.get(ref_types[edge.rel][0])) is not None
+                else edge
+                for edge in descriptor.relationships
+            )
+            descriptor = replace(descriptor, relationships=edges)
         stamp = _stamp(record.get("updated"))
         if stamp is not None:
             descriptor = replace(

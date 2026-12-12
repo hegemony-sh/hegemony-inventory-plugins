@@ -225,7 +225,7 @@ running afterwards for a look, run the script itself with `--keep`.
 [`tests/integration/test_jira_contract.py`](tests/integration/test_jira_contract.py)
 runs the Jira Assets provider through the same shared contract against a real Jira
 Cloud site. Jira Cloud cannot run in a container, so the data lives in the site: a
-schema (`HNET` by default) with six object types and 82 synthetic objects, made once
+schema (`HNET` by default) with nine object types and 86 synthetic objects, made once
 by [`tests/integration/jira_seed.py`](tests/integration/jira_seed.py). A test run
 only reads it. A plain `uv run pytest` skips these tests.
 

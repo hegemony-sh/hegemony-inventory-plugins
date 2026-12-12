@@ -7,7 +7,7 @@
 
 Unlike the Docker-backed sources, Jira Cloud cannot be started for a run, so the data
 lives in a real site and stays there. ``python -m tests.integration.jira_seed`` creates
-whatever of it is missing (a schema, six object types and 82 objects) and changes
+whatever of it is missing (a schema, nine object types and 86 objects) and changes
 nothing that is already there; run it once per site. The tests only look the data up
 (:func:`load`), so a test run never writes to the site.
 
@@ -122,6 +122,13 @@ DEVICES = (
         for n in range(1, 61)
     ),
 )
+#: A parent object type with one child type, and a type whose reference attribute names
+#: the parent: Assets lets that attribute hold an object of the child type as well.
+FACILITY = "Example Facility 1"
+CAGE = "Example Cage 1"
+#: (patch panel name, the object it references: FACILITY or CAGE)
+PATCH_PANELS = (("pp-1", CAGE), ("pp-2", FACILITY))
+
 #: (name, VLAN ID, site)
 VLANS = (("users", 120, "ams01"), ("voice", 130, "ams01"))
 #: (name, prefix, gateway, site)
@@ -143,6 +150,9 @@ class Seeded:
     devices: dict[str, str] = field(default_factory=dict)
     vlans: dict[str, str] = field(default_factory=dict)
     networks: dict[str, str] = field(default_factory=dict)
+    #: The Facility and Cage objects, by name.
+    facilities: dict[str, str] = field(default_factory=dict)
+    patch_panels: dict[str, str] = field(default_factory=dict)
 
 
 class SeedError(RuntimeError):
@@ -207,7 +217,15 @@ class Assets:
         self.schema_id = str(found["id"])
         return self.schema_id
 
-    def object_type(self, name: str, *icon_names: str) -> str:
+    def object_type(
+        self,
+        name: str,
+        *icon_names: str,
+        parent: str | None = None,
+        inherited: bool = False,
+    ) -> str:
+        """The type's id, made if missing: under ``parent``, and passing its attributes
+        on to child types when ``inherited``."""
         types = self.call("GET", f"objectschema/{self.schema_id}/objecttypes/flat")
         existing = {t["name"]: str(t["id"]) for t in types}
         if name in existing:
@@ -216,7 +234,11 @@ class Assets:
             raise self._missing(f"object type {name!r}")
         icons = {i["name"]: i["id"] for i in self.call("GET", "icon/global")}
         icon = next((icons[n] for n in icon_names if n in icons), next(iter(icons.values())))
-        body = {"name": name, "iconId": icon, "objectSchemaId": self.schema_id}
+        body: dict[str, Any] = {"name": name, "iconId": icon, "objectSchemaId": self.schema_id}
+        if parent is not None:
+            body["parentObjectTypeId"] = parent
+        if inherited:
+            body["inherited"] = True
         return str(self.call("POST", "objecttype/create", json=body)["id"])
 
     def attributes(self, type_id: str) -> dict[str, str]:
@@ -236,13 +258,16 @@ class Assets:
         body = spec if isinstance(spec, Mapping) else spec()
         self.call("POST", f"objecttypeattribute/{type_id}", json={"name": name, **body})
 
-    def reference(self, target: str) -> Callable[[], dict[str, Any]]:
+    def reference(self, target: str, *, children: bool = False) -> Callable[[], dict[str, Any]]:
+        """A reference to ``target``; with ``children``, to its child types' objects too."""
+
         def build() -> dict[str, Any]:
             kinds = self.call("GET", "config/referencetype")
             kind = next((str(r["id"]) for r in kinds if r["name"] == REFERENCE_TYPE), None)
             if kind is None:
                 raise SeedError(f"the site has no {REFERENCE_TYPE!r} reference type")
-            return {"type": 1, "typeValue": target, "additionalValue": kind}
+            spec = {"type": 1, "typeValue": target, "additionalValue": kind}
+            return {**spec, "includeChildObjectTypes": True} if children else spec
 
         return build
 
@@ -362,6 +387,16 @@ def seed(api: httpx.Client, *, create: bool) -> Seeded:
         seeded.networks[name], _ = assets.obj(
             net, name, Prefix=prefix, Gateway=gateway, Location=keys[site]
         )
+
+    facility = assets.object_type("Facility", "Building", "Location", inherited=True)
+    cage = assets.object_type("Cage", "Building", "Location", parent=facility)
+    panel = assets.object_type("Patch Panel", "Network", "Link")
+    assets.attribute(panel, "Facility", assets.reference(facility, children=True))
+    held: dict[str, str] = {}
+    for type_id, name in ((facility, FACILITY), (cage, CAGE)):
+        seeded.facilities[name], held[name] = assets.obj(type_id, name)
+    for name, target in PATCH_PANELS:
+        seeded.patch_panels[name], _ = assets.obj(panel, name, Facility=held[target])
     return seeded
 
 
@@ -380,7 +415,8 @@ def main() -> int:
     print(
         f"schema {SCHEMA_KEY} (id {seeded.schema_id}): {len(seeded.locations)} locations, "
         f"{len(seeded.devices)} devices, {len(seeded.vlans)} VLANs, "
-        f"{len(seeded.networks)} networks"
+        f"{len(seeded.networks)} networks, {len(seeded.facilities)} facilities, "
+        f"{len(seeded.patch_panels)} patch panels"
     )
     return 0
 

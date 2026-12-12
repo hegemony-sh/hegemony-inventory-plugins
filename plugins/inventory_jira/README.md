@@ -118,6 +118,14 @@ changes. A reference attribute makes an edge to the referenced object, also into
 schema the provider does not read. For a reference that holds several objects, only the
 first makes an edge; the attribute lists every label.
 
+The edge names the family of the referenced object's own type. A reference attribute
+names one object type, but with **Include child object types** set it can also hold an
+object of a child type, which is in the child type's family, not the parent's: a
+*Facility* attribute holding a *Cage* makes an edge into `jira.hnet.cage`. A parent
+type's family holds only the parent type's own objects. When Assets does not say which
+type a referenced object has, or that type is in a schema the account cannot see, the
+edge names the attribute's type.
+
 ### Devices
 
 `device` names the object type whose objects become devices, and its attributes. The
@@ -234,13 +242,13 @@ browser reaches the site at a different address than the provider.
 - No writes back to Assets.
 - Delta reads miss deletions and renamed referenced objects (see
   [Delta reads](#delta-reads)).
-- A reference attribute's edge points into the family of the object type it references.
-  Where Assets lets that attribute hold objects of a child type, such an object is
-  linked by its id under the parent type's family, not its own.
+- Discovery describes a reference attribute's relationship with the family of the type
+  it names only; an edge to a child type's object names the child's family (see
+  [What is read](#what-is-read)).
 - Jira Data Center's Assets (Insight) REST API is not supported; only Jira Cloud.
 
 ## Tested releases
 
 The integration tests run the provider through the shared provider contract against a
-real Jira Cloud site, nightly and by hand on `main`, over a synthetic schema with 82
+real Jira Cloud site, nightly and by hand on `main`, over a synthetic schema with 86
 objects. See `CONTRIBUTING.md` in the repository root for running them locally.

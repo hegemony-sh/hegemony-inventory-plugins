@@ -44,6 +44,9 @@ WRONG_TOKEN = "ATATT3x" + "0" * 50
 SCHEMA = jira_seed.SCHEMA_KEY.lower()
 DEVICES = f"jira.{SCHEMA}.network_device"
 LOCATIONS = f"jira.{SCHEMA}.location"
+FACILITIES = f"jira.{SCHEMA}.facility"
+CAGES = f"jira.{SCHEMA}.cage"
+PATCH_PANELS = f"jira.{SCHEMA}.patch_panel"
 
 
 def jira_provider(provider_id: str, *, token: str | None = None, **config) -> JiraInventoryProvider:
@@ -99,6 +102,10 @@ def expected_inventory(seeded: jira_seed.Seeded) -> ExpectedInventory:
             f"jira.{SCHEMA}.ip_network": frozenset(seeded.networks.values()),
             f"jira.{SCHEMA}.manufacturer": frozenset(seeded.manufacturers.values()),
             f"jira.{SCHEMA}.device_model": frozenset(seeded.models.values()),
+            # A parent type's family holds its own objects only, not its child type's.
+            FACILITIES: frozenset({seeded.facilities[jira_seed.FACILITY]}),
+            CAGES: frozenset({seeded.facilities[jira_seed.CAGE]}),
+            PATCH_PANELS: frozenset(seeded.patch_panels.values()),
         },
     )
 
@@ -140,6 +147,9 @@ class TestJiraProviderContract(InventoryProviderContract):
             f"jira.{SCHEMA}.device_model",
             f"jira.{SCHEMA}.vlan",
             f"jira.{SCHEMA}.ip_network",
+            FACILITIES,
+            CAGES,
+            PATCH_PANELS,
         }
         assert {(b.target, b.object_type) for b in discovery.bindings} == {
             ("device", DEVICES),
@@ -245,3 +255,19 @@ class TestJiraProviderContract(InventoryProviderContract):
                 DEVICES, context=context(provider, "sync", since=since)
             )
             assert {o.external_id for o in delta} == want, since
+
+    async def test_an_edge_to_an_object_of_a_child_type_names_its_family(self, seeded):
+        """Patch Panel's Facility attribute names Facility, and pp-1 holds a Cage."""
+        provider = jira_provider(PROVIDER_ID)
+        found = {
+            o.name: o
+            for o in await provider.list_objects(PATCH_PANELS, context=context(provider, "preview"))
+        }
+        edges = {
+            name: [(e.rel, e.target_object_type, e.target_external_id) for e in o.relationships]
+            for name, o in found.items()
+        }
+        assert edges == {
+            "pp-1": [("facility", CAGES, seeded.facilities[jira_seed.CAGE])],
+            "pp-2": [("facility", FACILITIES, seeded.facilities[jira_seed.FACILITY])],
+        }
