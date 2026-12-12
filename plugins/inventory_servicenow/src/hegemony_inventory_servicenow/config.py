@@ -262,8 +262,9 @@ class ServiceNowProviderConfig(BaseModel):
     field_map: dict[str, str] = Field(
         default_factory=dict,
         description=(
-            "Paths into a device's stored attributes holding credential references, and "
-            "the path of a boolean that allows legacy SSH for a device. None by default."
+            "Paths into a device's stored attributes holding credential references. None "
+            "by default. allow_legacy_ssh cannot be mapped (ServiceNow sends text, the flag "
+            "needs a boolean): set it in default_access_config."
         ),
     )
     default_access_config: dict[str, Any] = Field(default_factory=dict)
