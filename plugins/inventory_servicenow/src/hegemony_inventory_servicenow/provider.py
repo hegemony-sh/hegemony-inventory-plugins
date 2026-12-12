@@ -250,8 +250,11 @@ class ServiceNowInventoryProvider(InventoryProvider):
 
     async def _credentials(self, operation: str) -> tuple[dict[str, str], tuple[str | None, ...]]:
         """The header that carries the configured credential, and the secrets in it."""
-        secret = (await self._http.token(operation) or "").strip()
-        if not secret:
+        resolved = await self._http.token(operation) or ""
+        # A password may start or end with a space, so Basic keeps it as stored, less
+        # the line break a secret file tends to end with; a token holds no spaces.
+        secret = resolved.rstrip("\r\n") if self.config.auth_type == "basic" else resolved.strip()
+        if not secret.strip():
             raise self._http.error(
                 ProviderErrorCode.AUTH_FAILED,
                 "ServiceNow credential reference resolved to nothing",
@@ -394,6 +397,7 @@ class ServiceNowInventoryProvider(InventoryProvider):
         page_limit = self._services.limits.max_provider_pages
         after: str | None = None
         offset = 0
+        window_total: int | None = None
         pages = 0
         while True:
             pages += 1
@@ -409,6 +413,18 @@ class ServiceNowInventoryProvider(InventoryProvider):
                 self._list_path(family, keyed, size=size, offset=offset), operation
             )
             rows = self._rows(response.data, operation, pages)
+            total = _total(response.headers.get("x-total-count"))
+            # Stepping past a window the ACLs emptied counts on nothing moving under the
+            # same key: a record created or deleted there shifts the next window, and a
+            # readable record could slip past unseen. A changed total shows it.
+            if offset and total != window_total:
+                raise self._http.error(
+                    ProviderErrorCode.PAGINATION_FAILED,
+                    "ServiceNow records changed while paging past records hidden by ACLs",
+                    operation,
+                    safe_details={"page": pages},
+                )
+            window_total = total
             fresh = []
             for row in rows:
                 ident = row["sys_id"]
@@ -423,7 +439,6 @@ class ServiceNowInventoryProvider(InventoryProvider):
                 fresh.append(row)
             if fresh:
                 yield fresh
-            total = _total(response.headers.get("x-total-count"))
             # Without a total, a short page cannot tell the end from rows the ACLs hid,
             # and ending there would leave live records unread: fail rather than guess.
             if total is None:

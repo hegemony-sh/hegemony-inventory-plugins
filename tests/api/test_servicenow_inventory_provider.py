@@ -375,6 +375,15 @@ async def test_a_refusal_is_auth_failed_and_never_echoes_the_secret(servicenow):
     assert wrong not in text
 
 
+async def test_a_basic_password_keeps_its_spaces_but_not_a_trailing_line_break(servicenow):
+    password = " pass word "
+    pair = base64.b64encode(f"{USERNAME}:{password}".encode()).decode()
+    servicenow.expected_auth = ("Authorization", f"Basic {pair}")
+    servicenow.tables["cmdb_ci_netgear"] = [_gear(1)]
+    found = await _provider(secret=password + "\n").list_objects(GEAR, context=_ctx())
+    assert [o.name for o in found] == ["edge-1"]
+
+
 async def test_an_empty_secret_is_refused_before_any_request(servicenow):
     with pytest.raises(InventoryProviderError) as raised:
         await _provider(secret="  ").list_objects(GEAR, context=_ctx())
@@ -500,6 +509,25 @@ async def test_a_window_the_acls_empty_is_stepped_past_by_offset(servicenow):
     found = await _provider({"page_size": 2}).list_objects(GEAR, context=_ctx())
     assert [o.name for o in found] == ["edge-1", "edge-2", "edge-5", "edge-6", "edge-7"]
     assert servicenow.offsets() == [0, 0, 2, 0]
+
+
+async def test_a_record_deleted_while_stepping_past_hidden_ones_fails_the_read(servicenow):
+    """Records 1-2 are hidden; deleting 1 before offset 2 is read would hide live 3."""
+    rows = [_gear(n) for n in range(1, 6)]
+    servicenow.tables["cmdb_ci_netgear"] = rows
+    servicenow.hidden = {_sid(1), _sid(2)}
+    seen: list[str] = []
+
+    def delete_first_after_page_one(query: str) -> None:
+        seen.append(query)
+        if len(seen) == 2:
+            rows.pop(0)
+
+    servicenow.on_query = delete_first_after_page_one
+    with pytest.raises(InventoryProviderError) as raised:
+        await _provider({"page_size": 2}).list_objects(GEAR, context=_ctx())
+    assert raised.value.envelope.code == ProviderErrorCode.PAGINATION_FAILED
+    assert servicenow.offsets() == [0, 2]
 
 
 async def test_records_out_of_sys_id_order_fail_the_read(servicenow):
