@@ -14,11 +14,23 @@ token at ``initSession``, and reads only under a session. Each provider operatio
 one, reads under it and closes it at ``killSession``, so no session outlives the
 operation that needed it.
 
+**Entities.** GLPI shows a session what its user's default entity allows. With
+``entity_id`` set, the provider makes that entity (and, with ``entity_recursive``, the
+entities below it) the session's active entities (``changeActiveEntities``) before it
+reads anything, and GLPI then scopes every read to them.
+
 **Pages.** A list is a JSON array; the ``range`` parameter picks rows by offset and the
-``Content-Range`` header says how many there are. Rows are read in id order, so one
-created during a read lands on the last page; one deleted during a read moves the rows
-after it up by one, and the row that moves across a page boundary is read on the next
-sync instead. Rows are de-duplicated by id, so a row is never read twice.
+``Content-Range`` header says how many there are. Rows are read in id order, and every
+page after the first starts one row early, on the last row already read. When that row
+is not the one it should be, rows before it were deleted (or left the provider's
+filters) during the read, and every later row moved up; the read steps back until the
+page starts at or before the last row read again, so no row slips past a page boundary
+unread. A row created during a read gets a higher id and lands on the last page. Rows
+are de-duplicated by id, so a row is never read twice.
+
+**Delta reads.** See :mod:`.delta`: each dated row carries a UTC marker worked out
+with GLPI's own clock, and a read with ``since`` asks for ``date_mod`` prefixes that
+cover everything from that marker on.
 """
 
 from __future__ import annotations
@@ -27,7 +39,7 @@ import builtins
 import ipaddress
 from collections.abc import AsyncGenerator, AsyncIterator, Iterable, Mapping
 from contextlib import aclosing, asynccontextmanager, suppress
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from time import monotonic
 from typing import Any, cast
 from urllib.parse import quote, urlencode
@@ -57,6 +69,7 @@ from ._http import HttpResponse, HttpSettings, HttpSource
 from .bindings import bindings_for
 from .catalogue import ALL_OBJECT_TYPE_IDS, BY_ID, ITEM_FAMILIES, OBJECT_TYPES, GlpiObjectType
 from .config import GlpiFilterRule, GlpiProviderConfig
+from .delta import GlpiClock
 
 _API = "apirest.php"
 
@@ -100,6 +113,15 @@ def _total(content_range: str | None) -> int | None:
     if not total.isascii() or not total.isdigit() or len(total) > 18:
         return None
     return int(total)
+
+
+def _range_refused(exc: InventoryProviderError) -> bool:
+    """Whether GLPI refused a request with a 400, as it refuses a range past the end."""
+    envelope = exc.envelope
+    return (
+        envelope.code == ProviderErrorCode.MALFORMED_QUERY
+        and envelope.safe_details.get("status_code") == 400
+    )
 
 
 def _sort_key(value: Any) -> int:
@@ -161,6 +183,38 @@ class _Session:
             secrets=self.secrets,
         )
 
+    async def post(self, path: str, operation: str, body: Any) -> HttpResponse:
+        return await self.http.request(
+            path,
+            operation,
+            client=self.client,
+            method="POST",
+            headers=self.headers,
+            send_token=False,
+            secrets=self.secrets,
+            json_body=body,
+        )
+
+
+@dataclass(slots=True)
+class _Read:
+    """What one read has done so far, across every request it makes."""
+
+    pages: int = 0
+    seen: set[int] = field(default_factory=set)
+
+
+def _row_id(row: Mapping[str, Any]) -> int | None:
+    """A row's id as a number: GLPI sends it as one, or as its digits."""
+    ident = row.get("id")
+    if isinstance(ident, bool):
+        return None
+    if isinstance(ident, int):
+        return ident
+    if isinstance(ident, str) and ident.isascii() and ident.isdigit() and len(ident) <= 10:
+        return int(ident)
+    return None
+
 
 def _search_text_matches(search_text: str, text: str) -> bool:
     """Whether GLPI's ``searchText`` (as ``GlpiFilterRule.search_text`` builds it) matches.
@@ -182,7 +236,9 @@ def _search_text_matches(search_text: str, text: str) -> bool:
 
 class GlpiInventoryProvider(InventoryProvider):
     provider_type = "glpi"
-    capabilities = frozenset({Capability.READ, Capability.QUERY, Capability.DISCOVER})
+    capabilities = frozenset(
+        {Capability.READ, Capability.QUERY, Capability.DISCOVER, Capability.DELTA}
+    )
     # Devices and sites are projected from the glpi.network_equipment and glpi.location
     # families, so the platform must not ask for them through query_devices/list_sites.
     supported_resources = frozenset(ALL_OBJECT_TYPE_IDS)
@@ -298,12 +354,38 @@ class GlpiInventoryProvider(InventoryProvider):
                 secrets=(app_token, session_token),
             )
             try:
+                await self._activate_entity(session, operation)
                 yield session
             finally:
                 # Best effort: GLPI expires an abandoned session on its own, and a
                 # failure to close must not hide the operation's own outcome.
                 with suppress(InventoryProviderError):
                     await session.get(f"{_API}/killSession", operation)
+
+    async def _activate_entity(self, session: _Session, operation: str) -> None:
+        """Make the configured entity the session's active one, when one is configured."""
+        entity = self.config.entity_id
+        if entity is None:
+            return
+        body = {"entities_id": entity, "is_recursive": self.config.entity_recursive}
+        response = await session.post(f"{_API}/changeActiveEntities", operation, body)
+        # GLPI answers false, with a 200, for an entity it has not got or this user
+        # may not see; reading on would read the user's default entity instead.
+        if response.data is not True:
+            raise self._http.error(
+                ProviderErrorCode.NOT_FOUND,
+                f"GLPI would not make entity {entity} active: it does not exist, or the "
+                "user this provider reads as has no profile that sees it",
+                operation,
+                safe_details={"entity_id": entity},
+            )
+
+    async def _clock(self, session: _Session, operation: str) -> GlpiClock | None:
+        """GLPI's own clock, from its session and the same response's ``Date``."""
+        response = await session.get(f"{_API}/getFullSession", operation)
+        data = response.data.get("session") if isinstance(response.data, dict) else None
+        current = data.get("glpi_currenttime") if isinstance(data, dict) else None
+        return GlpiClock.read(current, response.headers.get("date"))
 
     # -- object families ------------------------------------------------------------
 
@@ -398,9 +480,8 @@ class GlpiInventoryProvider(InventoryProvider):
                     operation,
                     safe_details={"page": page, "result_index": index},
                 )
-            ident = item.get("id")
-            # Every row is keyed by its id: rows are told apart and named by it.
-            if isinstance(ident, bool) or not isinstance(ident, int | str):
+            # Every row is keyed by its id: rows are told apart, named and paged by it.
+            if _row_id(cast(dict[str, Any], item)) is None:
                 raise self._http.error(
                     ProviderErrorCode.PAGINATION_FAILED,
                     "GLPI list result has no usable id",
@@ -418,51 +499,82 @@ class GlpiInventoryProvider(InventoryProvider):
         operation: str,
         *,
         size: int | None = None,
+        read: _Read | None = None,
     ) -> AsyncGenerator[builtins.list[dict[str, Any]]]:
-        """Each page of ``family``'s rows, by offset, until ``Content-Range`` is used up.
+        """Each page of ``family``'s rows, in id order, until ``Content-Range`` is used up.
 
-        ``max_provider_pages`` raises rather than returning a short answer that looks
-        complete.
+        Every page after the first asks for one row more, starting on the last row read
+        (the anchor). If the page does not start at or before it, rows in front were
+        deleted while reading and the rest moved up: the read steps back, twice as far
+        each time, until it does. ``max_provider_pages`` counts every request and raises
+        rather than returning a short answer that looks complete.
         """
         size = size or self.config.page_size
         page_limit = self._services.limits.max_provider_pages
-        start = 0
-        pages = 0
-        seen: set[Any] = set()
+        read = read if read is not None else _Read()
+        anchor = 0
+        last: int | None = None
+        back = 1
         while True:
-            pages += 1
-            if pages > page_limit:
+            read.pages += 1
+            if read.pages > page_limit:
                 raise self._http.error(
                     ProviderErrorCode.PAGINATION_FAILED,
                     "GLPI pagination limit exceeded",
                     operation,
-                    safe_details={"page": pages},
+                    safe_details={"page": read.pages},
                 )
-            response = await session.get(self._list_path(family, search, start, size), operation)
-            rows = self._rows(response.data, operation, pages)
+            asked = size if last is None else size + 1
+            try:
+                response = await session.get(
+                    self._list_path(family, search, anchor, asked), operation
+                )
+            except InventoryProviderError as exc:
+                # GLPI refuses a page that starts past the last row (with a 400 whose
+                # reason the HTTP layer keeps private): rows were deleted, so step
+                # back. The same query was served at a lower offset, so nothing else
+                # about it can be refused; at offset 0 the refusal stands.
+                if last is None or not anchor or not _range_refused(exc):
+                    raise
+                anchor, back = max(0, anchor - back), back * 2
+                continue
+            rows = self._rows(response.data, operation, read.pages)
+            ids = [cast(int, _row_id(row)) for row in rows]
+            if ids != sorted(ids):
+                raise self._http.error(
+                    ProviderErrorCode.PAGINATION_FAILED,
+                    "GLPI returned rows out of id order",
+                    operation,
+                    safe_details={"page": read.pages},
+                )
+            if last is not None and anchor and (not ids or ids[0] > last):
+                anchor, back = max(0, anchor - back), back * 2
+                continue
+            back = 1
             fresh = []
-            for row in rows:
+            for row, ident in zip(rows, ids, strict=True):
                 # Kept once, whether it repeats on this page or an earlier one.
-                if row["id"] not in seen:
-                    seen.add(row["id"])
+                if (last is None or ident > last) and ident not in read.seen:
+                    read.seen.add(ident)
                     fresh.append(row)
             if fresh:
                 yield [self._prepare(family, row) for row in fresh]
-            if not rows:
+            # A short page is the end of the rows, as GLPI saw them for this request.
+            if len(rows) < asked:
                 return
+            last = max(ids[-1], last if last is not None else ids[-1])
             total = _total(response.headers.get("content-range"))
             if total is None:
-                if len(rows) < size:
-                    return
                 raise self._http.error(
                     ProviderErrorCode.PAGINATION_FAILED,
                     "GLPI did not say how many rows there are (no Content-Range)",
                     operation,
-                    safe_details={"page": pages},
+                    safe_details={"page": read.pages},
                 )
-            start += len(rows)
-            if start >= total:
+            if anchor + len(rows) >= total:
                 return
+            # The next page starts on this page's last row.
+            anchor += len(rows) - 1
 
     def _prepare(self, family: GlpiObjectType, row: Mapping[str, Any]) -> dict[str, Any]:
         """A row as the mapping reads it: "none" as null, item links and addresses split out."""
@@ -488,6 +600,36 @@ class GlpiInventoryProvider(InventoryProvider):
             record["_addresses"] = _addresses(record.pop("_networkports", None))
         return record
 
+    async def _read_family(
+        self,
+        session: _Session,
+        family: GlpiObjectType,
+        search: Mapping[str, str],
+        context: ProviderCallContext,
+        *,
+        size: int | None = None,
+    ) -> AsyncGenerator[builtins.list[ObjectDescriptor]]:
+        """Pages of descriptors: the whole family, or what changed since ``context.since``.
+
+        A delta read is one read per ``date_mod`` prefix (see :mod:`.delta`), sharing
+        one page budget and one set of ids already read. A family GLPI does not date, a
+        filter of the provider's own on ``date_mod``, or a marker the clock cannot bound
+        reads everything, which is always correct.
+        """
+        operation = context.operation
+        clock = await self._clock(session, operation) if family.dated else None
+        searches = [search]
+        if clock is not None and context.since and "date_mod" not in search:
+            prefixes = clock.prefixes_since(context.since, self.config.delta_grace_seconds)
+            if prefixes is not None:
+                searches = [{**search, "date_mod": f"^{prefix}"} for prefix in prefixes]
+        read = _Read()
+        for each in searches:
+            pages = self._pages(session, family, each, operation, size=size, read=read)
+            async with aclosing(pages):
+                async for rows in pages:
+                    yield [self._describe(family, row, clock) for row in rows]
+
     async def list_objects(
         self,
         object_type: str,
@@ -507,10 +649,10 @@ class GlpiInventoryProvider(InventoryProvider):
         async with self._session(context.operation) as session:
             # A preview reads no more than it shows.
             size = min(limit, self.config.page_size) if limit else None
-            pages = self._pages(session, family, search, context.operation, size=size)
+            pages = self._read_family(session, family, search, context, size=size)
             async with aclosing(pages):
-                async for rows in pages:
-                    items.extend(self._describe(family, row) for row in rows)
+                async for page in pages:
+                    items.extend(page)
                     if limit is not None and len(items) >= limit:
                         return items[:limit]
         return items
@@ -528,10 +670,10 @@ class GlpiInventoryProvider(InventoryProvider):
         family = self._family(object_type, context.operation)
         search = self._search(family, query, context.operation)
         async with self._session(context.operation) as session:
-            pages = self._pages(session, family, search, context.operation)
+            pages = self._read_family(session, family, search, context)
             async with aclosing(pages):
-                async for rows in pages:
-                    yield [self._describe(family, row) for row in rows]
+                async for page in pages:
+                    yield page
 
     async def get_object(
         self, object_type: str, external_id: str, *, context: ProviderCallContext
@@ -590,9 +732,19 @@ class GlpiInventoryProvider(InventoryProvider):
             operation,
         )
 
-    def _describe(self, family: GlpiObjectType, record: Mapping[str, Any]) -> ObjectDescriptor:
-        """One record as a descriptor, with its link into GLPI's UI."""
+    def _describe(
+        self,
+        family: GlpiObjectType,
+        record: Mapping[str, Any],
+        clock: GlpiClock | None = None,
+    ) -> ObjectDescriptor:
+        """One record as a descriptor, with its link into GLPI's UI and its marker."""
         descriptor = map_record(record, family.mapping, provider_id=self.id)
+        marker = clock.marker(record.get("date_mod")) if clock is not None else None
+        if marker is not None:
+            descriptor = replace(
+                descriptor, source_version={**descriptor.source_version, "marker": marker}
+            )
         if not family.form or not descriptor.external_id:
             return descriptor
         public = str(self.config.public_url or self.config.url).rstrip("/")

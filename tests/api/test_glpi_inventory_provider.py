@@ -11,6 +11,7 @@ in ``test_http_sources.py``; this module covers what is GLPI's own.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -141,6 +142,11 @@ class MockGlpi:
         self.closed = 0
         self.session_answer: Any = {"session_token": SESSION}
         self.kill_status = 200
+        #: GLPI's ``glpi_currenttime`` and the HTTP ``Date`` of the same answer.
+        self.clock: tuple[str, str] = ("2026-12-12 14:00:00", "Sat, 12 Dec 2026 13:00:00 GMT")
+        #: What ``changeActiveEntities`` answers, and the bodies it was sent.
+        self.entity_answer: Any = True
+        self.entity_requests: list[Any] = []
         #: An answer initSession gives in place of a session, as (status, body).
         self.session_refusal: tuple[int, Any] | None = None
 
@@ -170,15 +176,22 @@ class MockGlpi:
             if self.kill_status != 200:
                 return httpx.Response(self.kill_status, json=["ERROR", "cannot close"])
             return httpx.Response(200, json=True)
+        if path == f"{API}/getFullSession":
+            current, date = self.clock
+            return httpx.Response(
+                200, json={"session": {"glpi_currenttime": current}}, headers={"Date": date}
+            )
+        if path == f"{API}/changeActiveEntities":
+            self.entity_requests.append(json.loads(request.content))
+            return httpx.Response(200, json=self.entity_answer)
         answer = self.routes.get(path)
         if answer is None:
             return httpx.Response(404, json=["ERROR_ITEM_NOT_FOUND", "Item not found"])
         return answer(request) if callable(answer) else httpx.Response(200, json=answer)
 
     def data_requests(self) -> list[httpx.Request]:
-        return [
-            r for r in self.requests if not r.url.path.endswith(("/initSession", "/killSession"))
-        ]
+        plumbing = ("/initSession", "/killSession", "/getFullSession", "/changeActiveEntities")
+        return [r for r in self.requests if not r.url.path.endswith(plumbing)]
 
     def query(self, index: int = -1) -> dict[str, list[str]]:
         return parse_qs(urlsplit(str(self.data_requests()[index].url)).query)
@@ -244,8 +257,8 @@ def test_devices_and_sites_are_not_served_directly():
     assert ResourceType.DEVICE.value not in supported
     assert ResourceType.SITE.value not in supported
     assert {Capability.READ, Capability.DISCOVER} <= set(provider.capabilities)
-    # date_mod carries no time zone, so there is no safe delta marker.
-    assert Capability.DELTA not in provider.capabilities
+    # Delta reads work out a UTC marker with GLPI's own clock (see delta.py).
+    assert Capability.DELTA in provider.capabilities
 
 
 # -- config ---------------------------------------------------------------------------
@@ -432,13 +445,23 @@ async def test_ports_and_addresses_link_to_the_family_of_their_item(glpi):
             {"id": 2, "name": "192.0.2.2", "mainitemtype": "Computer", "mainitems_id": 8},
             {"id": 3, "name": "192.0.2.3", "mainitemtype": "Printer", "mainitems_id": 9},
             {"id": 4, "name": "192.0.2.4", "mainitemtype": "Computer", "mainitems_id": 0},
+            {"id": 5, "name": "192.0.2.5", "mainitemtype": "Phone", "mainitems_id": 10},
+            {"id": 6, "name": "192.0.2.6", "mainitemtype": "Monitor", "mainitems_id": 11},
         ]
     )
     objects = await _provider().list_objects("glpi.ip_address", context=_ctx())
     edges = [
         {e.rel: e.target_external_id for e in o.relationships if e.rel != "entity"} for o in objects
     ]
-    assert edges == [{"network_equipment": "7"}, {"computer": "8"}, {}, {}]
+    # A type this provider does not serve (a monitor) keeps its columns and no edge.
+    assert edges == [
+        {"network_equipment": "7"},
+        {"computer": "8"},
+        {"printer": "9"},
+        {},
+        {"phone": "10"},
+        {},
+    ]
     assert "provider_url" not in objects[0].descriptive  # no GLPI page of its own
 
 
@@ -452,7 +475,8 @@ async def test_pages_follow_content_range_until_it_is_used_up(glpi):
         )
     ]
     assert pages == [["1", "2"], ["3", "4"], ["5"]]
-    assert [q.url.params["range"] for q in glpi.data_requests()] == ["0-1", "2-3", "4-5"]
+    # Every page after the first starts on the last row already read.
+    assert [q.url.params["range"] for q in glpi.data_requests()] == ["0-1", "1-3", "3-5"]
     assert (glpi.opened, glpi.closed) == (1, 1)
 
 
@@ -463,12 +487,12 @@ async def test_an_empty_family_is_one_request(glpi):
 
 
 async def test_a_row_read_twice_is_kept_once(glpi):
-    """A row deleted mid-read moves later rows up: the boundary row comes back again."""
+    """A row restored from the trash mid-read moves later rows down: some come back."""
     answers = iter(
         [
             ([{"id": 1}, {"id": 2}], "0-1/6"),
-            ([{"id": 2}, {"id": 3}], "2-3/6"),
-            ([{"id": 4}, {"id": 4}], "4-5/6"),
+            ([{"id": 1}, {"id": 2}, {"id": 3}], "1-3/7"),
+            ([{"id": 3}, {"id": 4}, {"id": 4}], "3-5/6"),
         ]
     )
 
@@ -480,6 +504,80 @@ async def test_a_row_read_twice_is_kept_once(glpi):
     objects = await _provider({"page_size": 2}).list_objects("glpi.manufacturer", context=_ctx())
     # Kept once whether it repeats across pages or on one page.
     assert [o.external_id for o in objects] == ["1", "2", "3", "4"]
+
+
+class _LiveRows:
+    """A GLPI table that changes between requests, paged as GLPI pages it.
+
+    ``changes`` maps a request number (1 for the first) to the ids deleted just before
+    GLPI answers it. Past the last row GLPI refuses the range, as it does.
+    """
+
+    def __init__(self, ids: range | list[int], changes: dict[int, list[int]]) -> None:
+        self.rows = [{"id": n, "name": f"row-{n}"} for n in ids]
+        self.changes = changes
+        self.asked = 0
+        self.ranges: list[str] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.asked += 1
+        gone = set(self.changes.get(self.asked, ()))
+        self.rows = [row for row in self.rows if row["id"] not in gone]
+        self.ranges.append(request.url.params["range"])
+        start, _, end = request.url.params["range"].partition("-")
+        total = len(self.rows)
+        if int(start) > total:
+            return httpx.Response(
+                400,
+                json=[
+                    "ERROR_RANGE_EXCEED_TOTAL",
+                    f"Provided range exceed total count of data: {total}",
+                ],
+            )
+        page = self.rows[int(start) : int(end) + 1]
+        content_range = f"{start}-{int(start) + len(page) - 1}/{total}"
+        return httpx.Response(206, json=page, headers={"Content-Range": content_range})
+
+
+async def test_a_row_deleted_during_a_read_does_not_hide_another(glpi):
+    """Rows 1 and 2 go after the first page: rows 3 and 4 move to offsets 0 and 1.
+
+    Paged by plain offsets, the second page would start at row 5 and rows 3 and 4
+    would wait for the next sync. The page that should start on row 2 starts later,
+    so the read steps back until it starts at or before row 2.
+    """
+    table = _LiveRows(range(1, 8), {2: [1, 2]})
+    glpi.routes[f"{API}/Manufacturer"] = table
+    objects = await _provider({"page_size": 2}).list_objects("glpi.manufacturer", context=_ctx())
+    assert [o.external_id for o in objects] == ["1", "2", "3", "4", "5", "6", "7"]
+    assert table.ranges[:3] == ["0-1", "1-3", "0-2"]
+
+
+async def test_rows_deleted_past_the_anchor_step_back_from_glpis_refusal(glpi):
+    """So many rows go that the next page starts past the end: GLPI refuses the range."""
+    table = _LiveRows(range(1, 11), {2: [1, 2, 3, 4, 5, 6, 7]})
+    glpi.routes[f"{API}/Manufacturer"] = table
+    objects = await _provider({"page_size": 5}).list_objects("glpi.manufacturer", context=_ctx())
+    # 6 and 7 were gone before the read reached them; 8 to 10 are still read.
+    assert [o.external_id for o in objects] == ["1", "2", "3", "4", "5", "8", "9", "10"]
+    assert table.ranges == ["0-4", "4-9", "3-8", "1-6", "0-5"]
+
+
+async def test_a_row_deleted_at_the_anchor_alone_steps_back_once(glpi):
+    table = _LiveRows(range(1, 6), {2: [2]})
+    glpi.routes[f"{API}/Manufacturer"] = table
+    objects = await _provider({"page_size": 2}).list_objects("glpi.manufacturer", context=_ctx())
+    assert [o.external_id for o in objects] == ["1", "2", "3", "4", "5"]
+    assert table.ranges == ["0-1", "1-3", "0-2", "2-4"]
+
+
+async def test_rows_out_of_id_order_are_refused(glpi):
+    glpi.routes[f"{API}/Manufacturer"] = lambda request: httpx.Response(
+        200, json=[{"id": 2}, {"id": 1}], headers={"Content-Range": "0-1/2"}
+    )
+    with pytest.raises(InventoryProviderError) as raised:
+        await _provider({"page_size": 2}).list_objects("glpi.manufacturer", context=_ctx())
+    assert raised.value.envelope.code == ProviderErrorCode.PAGINATION_FAILED
 
 
 @pytest.mark.parametrize(
@@ -840,3 +938,267 @@ def test_the_builder_makes_a_provider():
         services=FakePlatformServices(token="t", provider_id="glpi:x", provider_type="glpi"),
     )
     assert isinstance(provider, GlpiInventoryProvider)
+
+
+async def test_a_refusal_that_is_not_about_the_range_still_fails_the_read(glpi):
+    """Stepping back ends at offset 0: a 400 there is GLPI refusing the query itself."""
+    calls = iter([([{"id": 1}, {"id": 2}], "0-1/4")])
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        page = next(calls, None)
+        if page is None:
+            return httpx.Response(400, json=["ERROR", "refused"])
+        return httpx.Response(200, json=page[0], headers={"Content-Range": page[1]})
+
+    glpi.routes[f"{API}/Manufacturer"] = answer
+    with pytest.raises(InventoryProviderError) as raised:
+        await _provider({"page_size": 2}).list_objects("glpi.manufacturer", context=_ctx())
+    assert raised.value.envelope.code == ProviderErrorCode.MALFORMED_QUERY
+    assert [q.url.params["range"] for q in glpi.data_requests()] == ["0-1", "1-3", "0-2"]
+
+
+# -- delta reads ----------------------------------------------------------------------
+
+
+async def test_dated_rows_carry_a_utc_marker_from_glpis_clock(glpi):
+    """GLPI runs an hour ahead of UTC here: 10:00 local is 09:00 UTC."""
+    glpi.routes[f"{API}/NetworkEquipment"] = _rows(
+        [
+            _device(1, date_mod="2026-12-01 10:00:00"),
+            # Stamped in the future (the API takes a date_mod on add): held at now.
+            _device(2, date_mod="2099-01-01 00:00:00"),
+            _device(3, date_mod=None),
+        ]
+    )
+    objects = await _provider().list_objects("glpi.network_equipment", context=_ctx())
+    assert [o.source_version.get("marker") for o in objects] == [
+        "2026-12-01T09:00:00Z",
+        "2026-12-12T13:00:00Z",
+        None,
+    ]
+
+
+async def test_a_delta_read_asks_for_date_mod_prefixes_from_the_marker(glpi):
+    since = "2026-12-12T10:00:00Z"
+    rows = {
+        "^2026-12-12 1": [_device(4, date_mod="2026-12-12 10:30:00")],
+        "^2026-12-12 2": [],
+        "^2026-12-13": [_device(9, date_mod="2026-12-13 00:00:01")],
+    }
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        prefix = request.url.params.get("searchText[date_mod]")
+        return _rows(rows.get(prefix, []))(request)
+
+    glpi.routes[f"{API}/NetworkEquipment"] = answer
+    provider = _provider({"delta_grace_seconds": 0})
+    pages = [
+        page
+        async for page in provider.iter_object_pages(
+            "glpi.network_equipment", context=_ctx(since=since)
+        )
+    ]
+    # 10:00 UTC is 11:00 local, less the two-hour daylight-saving allowance: from 09:00.
+    asked = [q.url.params["searchText[date_mod]"] for q in glpi.data_requests()]
+    assert asked == ["^2026-12-12 09", "^2026-12-12 1", "^2026-12-12 2", "^2026-12-13"]
+    assert [o.external_id for page in pages for o in page] == ["4", "9"]
+    # The family's own filter still applies to every one of them.
+    assert all(q.url.params["searchText[is_template]"] == "^0$" for q in glpi.data_requests())
+    assert (glpi.opened, glpi.closed) == (1, 1)
+
+
+async def test_the_grace_window_moves_the_boundary_back(glpi):
+    glpi.routes[f"{API}/NetworkEquipment"] = []
+    provider = _provider({"delta_grace_seconds": 3600})
+    await provider.list_objects(
+        "glpi.network_equipment", context=_ctx(since="2026-12-12T10:00:00Z")
+    )
+    assert glpi.query(0)["searchText[date_mod]"] == ["^2026-12-12 08"]
+
+
+async def test_a_row_in_two_prefixes_is_read_once(glpi):
+    """A row edited mid-read moves to a later prefix and may be read in both."""
+    glpi.routes[f"{API}/NetworkEquipment"] = _rows([_device(4, date_mod="2026-12-12 10:30:00")])
+    objects = await _provider().list_objects(
+        "glpi.network_equipment", context=_ctx(since="2026-12-12T10:00:00Z")
+    )
+    assert [o.external_id for o in objects] == ["4"]
+
+
+@pytest.mark.parametrize(
+    "since",
+    [
+        "2026-12-12 10:00:00",  # not a marker this provider wrote
+        "2026-12-12T13:00:01Z",  # past GLPI's now: its clock went back
+    ],
+)
+async def test_a_marker_that_cannot_be_bounded_reads_everything(glpi, since):
+    glpi.routes[f"{API}/NetworkEquipment"] = _rows([_device(1), _device(2)])
+    objects = await _provider().list_objects("glpi.network_equipment", context=_ctx(since=since))
+    assert [o.external_id for o in objects] == ["1", "2"]
+    assert "searchText[date_mod]" not in glpi.query(0)
+
+
+async def test_without_glpis_clock_there_are_no_markers_and_no_delta(glpi):
+    glpi.clock = ("2026-12-12 14:00:00", "")
+    glpi.routes[f"{API}/NetworkEquipment"] = _rows([_device(1)])
+    objects = await _provider().list_objects(
+        "glpi.network_equipment", context=_ctx(since="2026-12-12T10:00:00Z")
+    )
+    assert [o.source_version for o in objects] == [{}]
+    assert "searchText[date_mod]" not in glpi.query(0)
+
+
+async def test_a_family_glpi_does_not_date_is_read_whole_without_the_clock(glpi):
+    glpi.routes[f"{API}/IPAddress"] = _rows([{"id": 1, "name": "192.0.2.1"}])
+    objects = await _provider().list_objects(
+        "glpi.ip_address", context=_ctx(since="2026-12-12T10:00:00Z")
+    )
+    assert [o.source_version for o in objects] == [{}]
+    assert "searchText[date_mod]" not in glpi.query(0)
+    assert not any(r.url.path.endswith("/getFullSession") for r in glpi.requests)
+
+
+async def test_a_configured_date_mod_rule_is_kept_and_the_read_is_whole(glpi):
+    glpi.routes[f"{API}/NetworkEquipment"] = []
+    provider = _provider(
+        {
+            "inventory_filter": {
+                "queries": {
+                    "glpi.network_equipment": [
+                        {"field": "date_mod", "lookup": "starts_with", "value": "2026"}
+                    ]
+                }
+            }
+        }
+    )
+    await provider.list_objects(
+        "glpi.network_equipment", context=_ctx(since="2026-12-12T10:00:00Z")
+    )
+    assert [q.url.params["searchText[date_mod]"] for q in glpi.data_requests()] == ["^2026"]
+
+
+# -- entities -------------------------------------------------------------------------
+
+
+async def test_the_configured_entity_is_made_active_before_anything_is_read(glpi):
+    glpi.routes[f"{API}/Location"] = []
+    await _provider({"entity_id": 3}).list_objects("glpi.location", context=_ctx())
+    assert glpi.entity_requests == [{"entities_id": 3, "is_recursive": True}]
+    paths = [r.url.path.rsplit("/", 1)[-1] for r in glpi.requests]
+    assert paths.index("changeActiveEntities") < paths.index("Location")
+
+    glpi.entity_requests.clear()
+    await _provider({"entity_id": 0, "entity_recursive": False}).list_objects(
+        "glpi.location", context=_ctx()
+    )
+    assert glpi.entity_requests == [{"entities_id": 0, "is_recursive": False}]
+
+
+async def test_without_an_entity_the_users_default_is_read(glpi):
+    glpi.routes[f"{API}/Location"] = []
+    await _provider().list_objects("glpi.location", context=_ctx())
+    assert glpi.entity_requests == []
+
+
+async def test_an_entity_glpi_will_not_activate_fails_the_read(glpi):
+    """GLPI answers false, not an error, for an entity it has not got."""
+    glpi.entity_answer = False
+    glpi.routes[f"{API}/Location"] = []
+    with pytest.raises(InventoryProviderError) as raised:
+        await _provider({"entity_id": 99}).list_objects("glpi.location", context=_ctx())
+    assert raised.value.envelope.code == ProviderErrorCode.NOT_FOUND
+    assert raised.value.envelope.safe_details["entity_id"] == 99
+    assert glpi.data_requests() == []
+    assert (glpi.opened, glpi.closed) == (1, 1)
+
+
+@pytest.mark.parametrize("entity_id", [-1, 2**32, "root"])
+def test_an_entity_id_that_is_no_glpi_id_is_refused(entity_id):
+    with pytest.raises(ValidationError):
+        GlpiProviderConfig.model_validate(
+            {"url": URL, "token_ref": TOKEN_REF, "entity_id": entity_id}
+        )
+
+
+# -- phones, printers, racks ----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("object_type", "itemtype", "model", "kind"),
+    [
+        ("glpi.phone", "Phone", "phonemodels_id", "phonetypes_id"),
+        ("glpi.printer", "Printer", "printermodels_id", "printertypes_id"),
+        ("glpi.rack", "Rack", "rackmodels_id", "racktypes_id"),
+    ],
+)
+async def test_assets_map_names_and_edges(glpi, object_type, itemtype, model, kind):
+    row = {
+        "id": 5,
+        "entities_id": 2,
+        "name": "asset-5",
+        "serial": "SN5",
+        "otherserial": "AT5",
+        "locations_id": 3,
+        "states_id": 4,
+        "manufacturers_id": 1,
+        model: 6,
+        kind: 0,
+        "is_template": 0,
+        "date_mod": "2026-12-01 10:00:00",
+        "_keys_names": {
+            "entities_id": "Branch",
+            "locations_id": "Amsterdam DC",
+            "states_id": "Production",
+            "manufacturers_id": "Example",
+            model: "Model 6",
+            kind: "",
+        },
+    }
+    glpi.routes[f"{API}/{itemtype}"] = _rows([row])
+    [obj] = await _provider().list_objects(object_type, context=_ctx())
+    assert glpi.query(0)["searchText[is_template]"] == ["^0$"]
+    assert {k: obj.attributes[k] for k in ("serial", "asset_tag", "status", "location")} == {
+        "serial": "SN5",
+        "asset_tag": "AT5",
+        "status": "Production",
+        "location": "Amsterdam DC",
+    }
+    assert (obj.attributes["manufacturer"], obj.attributes["model"]) == ("Example", "Model 6")
+    assert obj.attributes["type"] is None
+    assert obj.attributes["entity"] == "Branch"
+    family = object_type.removeprefix(ID_PREFIX)
+    assert {e.rel: (e.target_object_type, e.target_external_id) for e in obj.relationships} == {
+        "entity": ("glpi.entity", "2"),
+        "location": ("glpi.location", "3"),
+        "status": ("glpi.state", "4"),
+        "manufacturer": ("glpi.manufacturer", "1"),
+        "model": (f"glpi.{family}_model", "6"),
+    }
+    assert obj.descriptive["provider_url"].endswith(f"/front/{family}.form.php?id=5")
+    assert obj.source_version == {"marker": "2026-12-01T09:00:00Z"}
+
+
+async def test_rack_items_link_the_rack_and_the_item_in_it(glpi):
+    glpi.routes[f"{API}/Item_Rack"] = _rows(
+        [
+            {
+                "id": 1,
+                "racks_id": 4,
+                "itemtype": "NetworkEquipment",
+                "items_id": 7,
+                "position": 40,
+                "orientation": 0,
+                "_keys_names": {"racks_id": "Rack A1"},
+            },
+            {"id": 2, "racks_id": 4, "itemtype": "PDU", "items_id": 3, "position": 1},
+        ]
+    )
+    objects = await _provider().list_objects("glpi.rack_item", context=_ctx())
+    edges = [{e.rel: e.target_external_id for e in o.relationships} for o in objects]
+    assert edges == [{"rack": "4", "network_equipment": "7"}, {"rack": "4"}]
+    assert objects[0].attributes["rack"] == "Rack A1"
+    assert objects[0].attributes["position"] == 40
+    assert "add_keys_names[]" in glpi.query(0)
+    # GLPI does not date what is in a rack: no marker, no clock asked for.
+    assert objects[0].source_version == {}

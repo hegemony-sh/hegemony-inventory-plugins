@@ -78,6 +78,15 @@ class Seeded:
     manufacturer: str = ""
     model: str = ""
     kind: str = ""
+    #: A sub-entity of the root entity, holding one network device of its own.
+    branch: str = ""
+    phones: dict[str, str] = field(default_factory=dict)
+    printers: dict[str, str] = field(default_factory=dict)
+    racks: dict[str, str] = field(default_factory=dict)
+    #: Rack items (Item_Rack rows), by the name of the item in the rack.
+    rack_items: dict[str, str] = field(default_factory=dict)
+    #: Model and type dropdowns of phones, printers and racks, by GLPI item type.
+    dropdowns: dict[str, str] = field(default_factory=dict)
 
 
 def _with_address(
@@ -101,7 +110,9 @@ def _with_address(
 
 
 def seed_contract_data(api: httpx.Client, seeded: Seeded) -> Seeded:
-    """A small, complete inventory: a location tree, three network devices, networking.
+    """A small, complete inventory: a location tree, network devices, assets, networking.
+
+    Three network devices are in the root entity and one in a sub-entity, ``Branch``.
 
     Each id is recorded in ``seeded`` as soon as GLPI gives it, so a seed that fails
     part-way leaves a record :func:`delete_seeded` can clean up from.
@@ -124,16 +135,22 @@ def seed_contract_data(api: httpx.Client, seeded: Seeded) -> Seeded:
     seeded.model = create(api, "NetworkEquipmentModel", {"name": "Router 1000"})
     seeded.kind = create(api, "NetworkEquipmentType", {"name": "Router"})
 
-    for name, where, address, state in (
-        ("edge-router-1", "ams01", "192.0.2.1", seeded.state),
-        ("core-switch-1", "ams01", "192.0.2.2", seeded.state),
-        ("edge-router-2", "lon01", "198.51.100.1", seeded.retired),
+    seeded.branch = create(api, "Entity", {"name": "Branch", "entities_id": 0})
+    # A session knows the entities that existed when it opened: take the new one in.
+    api.post("changeActiveEntities", json={"entities_id": 0, "is_recursive": True})
+
+    for name, where, address, state, entity in (
+        ("edge-router-1", "ams01", "192.0.2.1", seeded.state, "0"),
+        ("core-switch-1", "ams01", "192.0.2.2", seeded.state, "0"),
+        ("edge-router-2", "lon01", "198.51.100.1", seeded.retired, "0"),
+        ("branch-switch-1", "lon01", "198.51.100.2", seeded.state, seeded.branch),
     ):
         device = seeded.devices[name] = create(
             api,
             "NetworkEquipment",
             {
                 "name": name,
+                "entities_id": int(entity),
                 "serial": f"SN-{name}",
                 "otherserial": f"AT-{name}",
                 "locations_id": int(seeded.locations[where]),
@@ -166,6 +183,8 @@ def seed_contract_data(api: httpx.Client, seeded: Seeded) -> Seeded:
     if response.status_code >= 400:
         raise AssertionError(f"trash: {response.status_code} {response.text[:2000]}")
 
+    seed_assets(api, seeded)
+
     for name, tag in (("users", 120), ("voice", 130)):
         seeded.vlans[name] = create(api, "Vlan", {"name": name, "tag": tag})
     seeded.networks["documentation"] = create(
@@ -176,8 +195,79 @@ def seed_contract_data(api: httpx.Client, seeded: Seeded) -> Seeded:
     return seeded
 
 
+def seed_assets(api: httpx.Client, seeded: Seeded) -> None:
+    """A phone and a printer, each with an address, and a rack with a router in it."""
+    for itemtype, name in (
+        ("PhoneModel", "Desk 100"),
+        ("PhoneType", "Desk"),
+        ("PrinterModel", "Laser 200"),
+        ("PrinterType", "Laser"),
+        ("RackModel", "Cabinet 42U"),
+        ("RackType", "Cabinet"),
+    ):
+        seeded.dropdowns[itemtype] = create(api, itemtype, {"name": name})
+    common = {
+        "locations_id": int(seeded.locations["ams01"]),
+        "states_id": int(seeded.state),
+        "manufacturers_id": int(seeded.manufacturer),
+    }
+    seeded.phones["desk-phone-1"] = create(
+        api,
+        "Phone",
+        {
+            "name": "desk-phone-1",
+            "serial": "SN-desk-phone-1",
+            "phonemodels_id": int(seeded.dropdowns["PhoneModel"]),
+            "phonetypes_id": int(seeded.dropdowns["PhoneType"]),
+            **common,
+        },
+    )
+    _with_address(api, "Phone", seeded.phones["desk-phone-1"], "192.0.2.60", number=1)
+    seeded.printers["printer-1"] = create(
+        api,
+        "Printer",
+        {
+            "name": "printer-1",
+            "serial": "SN-printer-1",
+            "printermodels_id": int(seeded.dropdowns["PrinterModel"]),
+            "printertypes_id": int(seeded.dropdowns["PrinterType"]),
+            **common,
+        },
+    )
+    _with_address(api, "Printer", seeded.printers["printer-1"], "192.0.2.70", number=1)
+    seeded.racks["rack-a1"] = create(
+        api,
+        "Rack",
+        {
+            "name": "rack-a1",
+            "serial": "SN-rack-a1",
+            "number_units": 42,
+            "rackmodels_id": int(seeded.dropdowns["RackModel"]),
+            "racktypes_id": int(seeded.dropdowns["RackType"]),
+            **common,
+        },
+    )
+    seeded.rack_items["edge-router-1"] = create(
+        api,
+        "Item_Rack",
+        {
+            "racks_id": int(seeded.racks["rack-a1"]),
+            "itemtype": "NetworkEquipment",
+            "items_id": int(seeded.devices["edge-router-1"]),
+            "position": 40,
+            "orientation": 0,
+        },
+    )
+
+
 def delete_seeded(api: httpx.Client, seeded: Seeded) -> None:
     """Remove what :func:`seed_contract_data` made, dependants first."""
+    purge(api, "Item_Rack", list(seeded.rack_items.values()))
+    purge(api, "Rack", list(seeded.racks.values()))
+    purge(api, "Phone", list(seeded.phones.values()))
+    purge(api, "Printer", list(seeded.printers.values()))
+    for itemtype, item_id in seeded.dropdowns.items():
+        purge(api, itemtype, [item_id])
     purge(
         api,
         "NetworkEquipment",
@@ -192,3 +282,4 @@ def delete_seeded(api: httpx.Client, seeded: Seeded) -> None:
     purge(api, "State", [seeded.state, seeded.retired])
     for key in ("ams01", "lon01", "nl", "emea"):
         purge(api, "Location", [seeded.locations.get(key, "")])
+    purge(api, "Entity", [seeded.branch])

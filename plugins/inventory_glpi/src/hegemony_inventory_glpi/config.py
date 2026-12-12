@@ -209,6 +209,24 @@ class GlpiProviderConfig(BaseModel):
         json_schema_extra={"x_secret_ref": True},
     )
     verify_tls: bool = True
+    entity_id: int | None = Field(
+        None,
+        ge=0,
+        le=2**32 - 1,
+        description=(
+            "The id of the GLPI entity to read (Administration > Entities; 0 is the root "
+            "entity). Leave empty to read what the user's default entity and profile "
+            "show, as GLPI does at login. The user must have a profile in that entity."
+        ),
+    )
+    entity_recursive: bool = Field(
+        True,
+        description=(
+            "With entity_id set, also read the entities below it. Off reads that entity "
+            "alone; items made visible in it from a parent entity (recursive items) are "
+            "still read."
+        ),
+    )
     status_map: dict[str, str] = Field(
         default_factory=lambda: dict(DEFAULT_STATUS_MAP),
         description=(
@@ -237,6 +255,20 @@ class GlpiProviderConfig(BaseModel):
     )
     page_size: int = Field(
         100, ge=1, le=1000, description="Number of GLPI records requested per API page."
+    )
+    delta_grace_seconds: int = Field(
+        300,
+        ge=0,
+        le=86400,
+        description=(
+            "How far behind the recorded marker a delta read starts, in seconds, besides "
+            "the two hours every delta read looks back for daylight-saving changes. GLPI "
+            "stamps date_mod when a change starts, not when it commits, so a long change "
+            "can carry a stamp older than the marker the previous pass saw; this "
+            "re-reads that tail, at the cost of a few upserts that change nothing. A "
+            "delta read cannot see an edit to a port or an address that does not touch "
+            "the device carrying it; the scheduled full reconciliation bounds that."
+        ),
     )
     timeout_seconds: float = Field(10.0, gt=0, le=120)
     max_response_bytes: int = Field(

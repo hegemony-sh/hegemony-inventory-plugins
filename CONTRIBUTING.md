@@ -202,9 +202,14 @@ newer Nautobot.
 
 [`tests/integration/test_glpi_contract.py`](tests/integration/test_glpi_contract.py)
 runs the GLPI provider through the same shared contract against a real GLPI, over
-a small inventory seeded through its REST API. A plain `uv run pytest` skips it.
-The [Integration (GLPI) workflow](.github/workflows/integration-glpi.yml) runs it
-against the newest patch of GLPI 10.0, 11.0 and 12.0.
+a small inventory seeded through its REST API, and
+[`tests/integration/test_glpi_large.py`](tests/integration/test_glpi_large.py)
+checks paging, the page limit, delta reads, deletions during a read and memory over
+2,000 network devices created in bulk (`GLPI_LARGE_DEVICES` changes the number; at
+least 400). A plain `uv run pytest` skips them.
+The [Integration (GLPI) workflow](.github/workflows/integration-glpi.yml) runs them
+against the newest patch of GLPI 10.0, 11.0 and 12.0, with GLPI in the
+`Asia/Kathmandu` time zone and 500 devices on a pull request.
 
 [`scripts/run_glpi_integration.py`](scripts/run_glpi_integration.py) does the work
 in CI and locally. It needs Docker, and nothing else: it starts GLPI's official
@@ -218,7 +223,11 @@ task test:integration:glpi GLPI_IMAGE=ghcr.io/glpi-project/glpi:11.0.14
 
 GLPI installs itself on its first start, which takes a minute or two. Pass
 `MARIADB_IMAGE=...` to pull MariaDB from another registry. To leave the containers
-running afterwards for a look, run the script itself with `--keep`.
+running afterwards for a look, run the script itself with `--keep`. The script's
+`--php-timezone` (or `GLPI_IT_TIMEZONE`) runs GLPI in another time zone,
+`--name-prefix` (`GLPI_IT_NAME_PREFIX`) names the containers and their network, and
+`--port` (`GLPI_IT_PORT`) publishes GLPI on a fixed loopback port instead of one Docker
+picks, for running beside other containers.
 
 ### Jira Assets integration tests
 

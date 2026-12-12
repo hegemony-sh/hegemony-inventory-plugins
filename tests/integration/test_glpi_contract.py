@@ -14,20 +14,22 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import suppress
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from hegemony_inventory_glpi import GlpiInventoryProvider
-from hegemony_inventory_sdk import InventoryLimits, InventoryProviderError, ProviderErrorCode
+from hegemony_inventory_sdk import InventoryProviderError, ProviderErrorCode
 from tests.contract.inventory_contract import (
     ExpectedDevice,
     ExpectedInventory,
     ExpectedSite,
     InventoryProviderContract,
     context,
+    read_family,
 )
 from tests.integration import glpi_seed
-from tests.inventory_fakes import FakePlatformServices
+from tests.integration.conftest import glpi_provider
 
 pytestmark = [
     pytest.mark.integration,
@@ -38,34 +40,9 @@ pytestmark = [
 ]
 
 PROVIDER_ID = "glpi:contract"
-TOKEN_REF = "{{ secret('vault://inventory/glpi/user-token') }}"
-APP_TOKEN_REF = "{{ secret('vault://inventory/glpi/app-token') }}"
 # Tokens GLPI never issued, shaped like real ones.
 WRONG_TOKEN = "2" * 40
 WRONG_APP_TOKEN = "3" * 40
-
-
-def glpi_provider(
-    provider_id: str, *, token: str | None = None, app_token: str | None = None, **config
-) -> GlpiInventoryProvider:
-    return GlpiInventoryProvider(
-        provider_id=provider_id,
-        config={
-            "url": glpi_seed.URL,
-            "token_ref": TOKEN_REF,
-            "app_token_ref": APP_TOKEN_REF,
-            **config,
-        },
-        services=FakePlatformServices(
-            token=glpi_seed.USER_TOKEN if token is None else token,
-            secrets={APP_TOKEN_REF: glpi_seed.APP_TOKEN if app_token is None else app_token},
-            provider_id=provider_id,
-            provider_type="glpi",
-            limits=InventoryLimits(
-                max_provider_pages=100, max_run_targets=100_000, max_preview_devices=500
-            ),
-        ),
-    )
 
 
 @pytest.fixture(scope="module")
@@ -91,7 +68,12 @@ def expected_inventory(seeded: glpi_seed.Seeded) -> ExpectedInventory:
     parent; devices are keyed by their id and reached at their first address.
     """
     loc = seeded.locations
-    device_sites = {"edge-router-1": "ams01", "core-switch-1": "ams01", "edge-router-2": "lon01"}
+    device_sites = {
+        "edge-router-1": "ams01",
+        "core-switch-1": "ams01",
+        "edge-router-2": "lon01",
+        "branch-switch-1": "lon01",
+    }
     return ExpectedInventory(
         devices={
             pk: ExpectedDevice(name, seeded.device_ips[name], loc[device_sites[name]])
@@ -108,6 +90,11 @@ def expected_inventory(seeded: glpi_seed.Seeded) -> ExpectedInventory:
             "glpi.ip_network": frozenset(seeded.networks.values()),
             "glpi.computer": frozenset(seeded.computers.values()),
             "glpi.state": frozenset({seeded.state, seeded.retired}),
+            "glpi.entity": frozenset({"0", seeded.branch}),
+            "glpi.phone": frozenset(seeded.phones.values()),
+            "glpi.printer": frozenset(seeded.printers.values()),
+            "glpi.rack": frozenset(seeded.racks.values()),
+            "glpi.rack_item": frozenset(seeded.rack_items.values()),
         },
     )
 
@@ -265,3 +252,117 @@ class TestGlpiProviderContract(InventoryProviderContract):
         assert sorted(o.external_id for page in pages for o in page) == sorted(
             seeded.locations.values()
         )
+
+    async def test_phones_printers_and_racks_link_to_what_they_are_in(self, seeded):
+        provider = glpi_provider(PROVIDER_ID)
+        ctx = context(provider, "preview")
+        [phone] = await provider.list_objects("glpi.phone", context=ctx)
+        [printer] = await provider.list_objects("glpi.printer", context=ctx)
+        [rack] = await provider.list_objects("glpi.rack", context=ctx)
+        [mounted] = await provider.list_objects("glpi.rack_item", context=ctx)
+        location = seeded.locations["ams01"]
+        for obj, model, kind in (
+            (phone, "PhoneModel", "PhoneType"),
+            (printer, "PrinterModel", "PrinterType"),
+            (rack, "RackModel", "RackType"),
+        ):
+            edges = {e.rel: e.target_external_id for e in obj.relationships}
+            assert edges["location"] == location
+            assert edges["status"] == seeded.state
+            assert edges["manufacturer"] == seeded.manufacturer
+            assert edges["model"] == seeded.dropdowns[model]
+            assert edges["type"] == seeded.dropdowns[kind]
+            assert edges["entity"] == "0"
+            assert obj.attributes["location"] == "Amsterdam DC"
+            assert obj.attributes["status"] == "Production"
+            assert obj.attributes["manufacturer"] == "Example"
+            assert obj.attributes["serial"] == f"SN-{obj.name}"
+        assert phone.attributes["model"] == "Desk 100"
+        assert phone.attributes["primary_ip4"] == "192.0.2.60"
+        assert printer.attributes["type"] == "Laser"
+        assert printer.attributes["primary_ip4"] == "192.0.2.70"
+        assert rack.attributes["number_units"] == 42
+        assert {e.rel: e.target_external_id for e in mounted.relationships} == {
+            "rack": seeded.racks["rack-a1"],
+            "network_equipment": seeded.devices["edge-router-1"],
+        }
+        assert mounted.attributes["rack"] == "rack-a1"
+        assert mounted.attributes["position"] == 40
+        # An address on a phone or a printer links to it.
+        addresses = await provider.list_objects("glpi.ip_address", context=ctx)
+        owners = {
+            o.attributes["address"]: {e.rel: e.target_external_id for e in o.relationships}
+            for o in addresses
+        }
+        assert owners["192.0.2.60"]["phone"] == phone.external_id
+        assert owners["192.0.2.70"]["printer"] == printer.external_id
+
+    async def test_a_configured_entity_scopes_every_read(self, seeded):
+        devices = {name: pk for name, pk in seeded.devices.items() if name != "branch-switch-1"}
+
+        async def read(**config) -> set[str]:
+            provider = glpi_provider(PROVIDER_ID, **config)
+            objects = await provider.list_objects(
+                "glpi.network_equipment", context=context(provider, "preview")
+            )
+            return {o.external_id for o in objects if o.external_id in seeded.devices.values()}
+
+        assert await read() == set(seeded.devices.values())
+        assert await read(entity_id=0) == set(seeded.devices.values())
+        assert await read(entity_id=0, entity_recursive=False) == set(devices.values())
+        assert await read(entity_id=int(seeded.branch)) == {seeded.devices["branch-switch-1"]}
+        provider = glpi_provider(PROVIDER_ID)
+        [branch] = [
+            o
+            for o in await provider.list_objects("glpi.entity", context=context(provider, "x"))
+            if o.external_id == seeded.branch
+        ]
+        assert {e.rel: e.target_external_id for e in branch.relationships} == {"parent": "0"}
+        switch = await provider.get_object(
+            "glpi.network_equipment",
+            seeded.devices["branch-switch-1"],
+            context=context(provider, "get_object"),
+        )
+        assert {e.rel: e.target_external_id for e in switch.relationships}["entity"] == (
+            seeded.branch
+        )
+
+    async def test_an_entity_glpi_has_not_got_fails_the_read(self, seeded):
+        provider = glpi_provider(PROVIDER_ID, entity_id=999_999)
+        with pytest.raises(InventoryProviderError) as raised:
+            await provider.list_objects("glpi.location", context=context(provider, "preview"))
+        assert raised.value.envelope.code == ProviderErrorCode.NOT_FOUND
+
+    async def test_a_delta_read_returns_edits_and_leaves_old_rows_out(self, seeded):
+        """Markers are UTC from GLPI's own clock, whatever zone GLPI runs in.
+
+        GLPI takes a ``date_mod`` on add, so one manufacturer is made a year old; the
+        other is new. A delta read from the newest marker returns the new one and not
+        the old one, until the old one is edited.
+        """
+        with glpi_seed.client() as api:
+            old = glpi_seed.create(
+                api, "Manufacturer", {"name": "Old vendor", "date_mod": "2025-01-01 00:00:00"}
+            )
+            new = glpi_seed.create(api, "Manufacturer", {"name": "New vendor"})
+        try:
+            provider = glpi_provider(PROVIDER_ID)
+            before = await read_family(provider, "glpi.manufacturer")
+            markers = {o.external_id: o.source_version.get("marker") for o in before}
+            # The new row's marker is now, in UTC, by the test's own clock too.
+            stamp = datetime.strptime(str(markers[new]), "%Y-%m-%dT%H:%M:%SZ")
+            assert abs(stamp - datetime.now(UTC).replace(tzinfo=None)) < timedelta(minutes=10)
+            since = max(str(m) for m in markers.values() if m)
+
+            delta = await read_family(glpi_provider(PROVIDER_ID), "glpi.manufacturer", since=since)
+            got = {o.external_id for o in delta}
+            assert new in got
+            assert old not in got
+
+            with glpi_seed.client() as api:
+                api.put(f"Manufacturer/{old}", json={"input": {"comment": "edited"}})
+            delta = await read_family(glpi_provider(PROVIDER_ID), "glpi.manufacturer", since=since)
+            assert {new, old} <= {o.external_id for o in delta}
+        finally:
+            with glpi_seed.client() as api:
+                glpi_seed.purge(api, "Manufacturer", [old, new])

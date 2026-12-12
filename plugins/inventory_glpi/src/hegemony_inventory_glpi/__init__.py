@@ -43,13 +43,14 @@ def register(registry: InventoryPluginRegistry) -> None:
         provider_type="glpi",
         display_name="GLPI",
         description=(
-            "Read network devices, computers, locations and GLPI's networking "
-            "families over its REST API"
+            "Read network devices, computers, phones, printers, racks, locations and "
+            "GLPI's networking families over its REST API"
         ),
         capabilities=[
             Capability.READ.value,
             Capability.QUERY.value,
             Capability.DISCOVER.value,
+            Capability.DELTA.value,
         ],
         supported_resources=[
             ResourceType.DEVICE.value,
