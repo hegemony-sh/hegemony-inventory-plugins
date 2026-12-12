@@ -570,7 +570,8 @@ class ServiceNowInventoryProvider(InventoryProvider):
 
         In a delta read with ``ci_relationships``, the CIs whose relationships changed
         since the marker follow, those the read did not return already, read through the
-        same filters.
+        same filters. Such a CI's marker is its newest changed relationship's time when
+        that is later than its own, so the next delta read starts past the change.
         """
         changed = await self._changed_parents(reader, family, since, operation)
         seen: set[str] = set()
@@ -579,8 +580,8 @@ class ServiceNowInventoryProvider(InventoryProvider):
             async for rows in pages:
                 if changed:
                     seen.update(row["sys_id"] for row in rows)
-                yield await self._describe_page(reader, family, rows, operation)
-        missing = sorted(changed - seen)
+                yield await self._describe_page(reader, family, rows, operation, changed)
+        missing = sorted(changed.keys() - seen)
         if not missing:
             return
         scope = self._conditions(family, query, operation)
@@ -590,28 +591,34 @@ class ServiceNowInventoryProvider(InventoryProvider):
             )
             async with aclosing(pages):
                 async for rows in pages:
-                    yield await self._describe_page(reader, family, rows, operation)
+                    yield await self._describe_page(reader, family, rows, operation, changed)
 
     async def _changed_parents(
         self, reader: _Reader, family: ServiceNowObjectType, since: str | None, operation: str
-    ) -> set[str]:
-        """The CIs of ``family`` that are the parent of a relationship changed since then."""
+    ) -> dict[str, str]:
+        """The CIs of ``family`` that are the parent of a relationship changed since then,
+        each with the newest such relationship's ``sys_updated_on``.
+
+        Every child counts, not only CIs of a family: a relationship whose child became
+        a CI no family reads still drops its old edge, and only reading the parent again
+        drops it.
+        """
         if not (self.config.ci_relationships and family.ci and since and _stamp(since)):
-            return set()
+            return {}
         conditions = [
             f"{UPDATED}>={_earlier(since, self.config.delta_grace_seconds)}",
             f"parent.{CLASS}INSTANCEOF{family.table}",
-            _CHILD_IS_A_CI,
         ]
-        parents: set[str] = set()
+        parents: dict[str, str] = {}
         pages = self._pages(reader, RELATIONSHIPS, conditions, operation)
         async with aclosing(pages):
             async for rows in pages:
-                parents.update(
-                    parent
-                    for row in rows
-                    if isinstance(parent := row.get("parent"), str) and _SYS_ID.match(parent)
-                )
+                for row in rows:
+                    parent, stamp = row.get("parent"), row.get(UPDATED)
+                    if not (isinstance(parent, str) and _SYS_ID.match(parent)):
+                        continue
+                    stamp = stamp if isinstance(stamp, str) and _stamp(stamp) else ""
+                    parents[parent] = max(parents.get(parent, ""), stamp)
         return parents
 
     async def _relationship_edges(
@@ -733,8 +740,12 @@ class ServiceNowInventoryProvider(InventoryProvider):
         family: ServiceNowObjectType,
         rows: builtins.list[dict[str, Any]],
         operation: str,
+        changed: Mapping[str, str] | None = None,
     ) -> builtins.list[ObjectDescriptor]:
-        """A page of records as descriptors, with each CI reference split by class."""
+        """A page of records as descriptors, with each CI reference split by class.
+
+        ``changed`` is a later marker for a CI whose relationships changed after it did.
+        """
         if family.ci_reference is not None:
             column = family.ci_reference
             targets = [BY_ID[ID_PREFIX + name] for name in family.ci_targets]
@@ -747,16 +758,22 @@ class ServiceNowInventoryProvider(InventoryProvider):
         edges = await self._relationship_edges(
             reader, family, [row["sys_id"] for row in rows], operation
         )
-        return [self._describe(family, row, edges.get(row["sys_id"], ())) for row in rows]
+        changed = changed or {}
+        return [
+            self._describe(family, row, edges.get(row["sys_id"], ()), changed.get(row["sys_id"]))
+            for row in rows
+        ]
 
     def _describe(
         self,
         family: ServiceNowObjectType,
         record: Mapping[str, Any],
         edges: tuple[ObjectRelationship, ...] = (),
+        later: str | None = None,
     ) -> ObjectDescriptor:
         """One record as a descriptor, with its link into ServiceNow, its marker and the
-        ``edges`` its CI relationships make."""
+        ``edges`` its CI relationships make. ``later`` is a changed relationship's time,
+        the marker when it is later than the record's own."""
         descriptor = map_record(record, family.mapping, provider_id=self.id)
         if edges:
             descriptor = replace(descriptor, relationships=(*descriptor.relationships, *edges))
@@ -770,7 +787,11 @@ class ServiceNowInventoryProvider(InventoryProvider):
             descriptor, descriptive={**descriptor.descriptive, "provider_url": link}
         )
         marker = record.get(UPDATED)
-        if isinstance(marker, str) and _stamp(marker):
+        if not (isinstance(marker, str) and _stamp(marker)):
+            marker = None
+        if later and (marker is None or later > marker):
+            marker = later
+        if marker is not None:
             descriptor = replace(
                 descriptor, source_version={**descriptor.source_version, "marker": marker}
             )

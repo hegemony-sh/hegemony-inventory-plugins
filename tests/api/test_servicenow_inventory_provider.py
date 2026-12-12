@@ -1068,11 +1068,48 @@ async def test_a_delta_read_reads_again_the_cis_whose_relationships_changed(serv
     ]
     queries = _relationship_queries(servicenow)
     assert queries[0] == (
-        f"sys_updated_on>={new}^parent.sys_class_nameINSTANCEOFcmdb_ci_netgear^"
-        + queries[0].split("^", 2)[2]
+        f"sys_updated_on>={new}^parent.sys_class_nameINSTANCEOFcmdb_ci_netgear^ORDERBYsys_id"
     )
     reread = [q for q in servicenow.queries() if "sys_idIN" in q and "parentIN" not in q]
     assert reread == [f"nameSTARTSWITHedge-^sys_idIN{_sid(1)},{_sid(6)}^ORDERBYsys_id"]
+
+
+async def test_a_relationship_whose_child_left_every_family_drops_its_edge(servicenow):
+    """Its child is now an application: the parent is read again, without the edge."""
+    _related_cmdb(servicenow)
+    old, new = "2026-11-01 10:00:00", "2026-12-01 10:00:00"
+    servicenow.tables["cmdb_ci_netgear"] = [_gear(1, sys_updated_on=old)]
+    servicenow.tables["cmdb_rel_ci"] = [
+        _relation(1, 1, 4, "cmdb_ci_appl", DEPENDS_ON, updated=new),
+    ]
+    provider = _provider({**RELATED, "delta_grace_seconds": 0})
+    found = await provider.list_objects(GEAR, context=_ctx(since=new))
+    assert [(o.name, _edges(o)) for o in found] == [("edge-1", [])]
+
+
+async def test_a_relationship_change_moves_its_parents_marker_past_it(servicenow):
+    """Else the platform's marker stays behind and every delta reads the change again."""
+    _related_cmdb(servicenow)
+    old, since, new = "2026-11-01 10:00:00", "2026-12-01 10:00:00", "2026-12-02 08:30:00"
+    servicenow.tables["cmdb_ci_netgear"] = [
+        _gear(1, sys_updated_on=old),
+        _gear(2, sys_class_name=("cmdb_ci_ip_switch", "IP Switch"), sys_updated_on=new),
+    ]
+    servicenow.tables["cmdb_rel_ci"] = [
+        _relation(1, 1, 3, "cmdb_ci_linux_server", DEPENDS_ON, updated=since),
+        _relation(2, 1, 2, "cmdb_ci_ip_switch", CONNECTS_TO, updated=new),
+        # Older than the CI itself: the CI's own time stays its marker.
+        _relation(3, 2, 3, "cmdb_ci_linux_server", DEPENDS_ON, updated=since),
+    ]
+    provider = _provider({**RELATED, "delta_grace_seconds": 0})
+    found = await provider.list_objects(GEAR, context=_ctx(since=since))
+    assert {o.name: o.source_version["marker"] for o in found} == {
+        "edge-1": new,
+        "edge-2": new,
+    }
+    # A full read does not look for changed relationships: each CI keeps its own time.
+    full = await provider.list_objects(GEAR, context=_ctx())
+    assert {o.name: o.source_version["marker"] for o in full} == {"edge-1": old, "edge-2": new}
 
 
 async def test_a_full_read_does_not_look_for_changed_relationships(servicenow):

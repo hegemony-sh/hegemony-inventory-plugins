@@ -230,8 +230,9 @@ What else a delta read misses until the next full sync:
 
 - A deleted CI relationship. Saving a relationship does not change either CI's
   `sys_updated_on`, so with `ci_relationships` a delta read also reads the
-  relationships changed since the marker and reads their parents again; a deleted one
-  leaves nothing to find, and its edge stays until the next full sync (or until the
+  relationships changed since the marker (whatever their child is now) and reads their
+  parents again, each with the newest such change as its marker, so the next delta read
+  starts past it. A deleted one leaves nothing to find, and its edge stays until the next full sync (or until the
   parent is read again for another reason). Each delta read of a CI family makes that
   one extra read of `cmdb_rel_ci`.
 - An edge to a CI of any class (an adapter's CI, a relationship's child) names the
