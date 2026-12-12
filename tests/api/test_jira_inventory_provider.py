@@ -14,6 +14,7 @@ from __future__ import annotations
 import base64
 import json
 import re
+from datetime import datetime
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -25,7 +26,7 @@ from hegemony_inventory_jira import _http, build_jira_provider
 from hegemony_inventory_jira.bindings import plan_bindings
 from hegemony_inventory_jira.config import JiraProviderConfig, aql_quote, check_aql_clause
 from hegemony_inventory_jira.naming import assign_keys, family_id, slug
-from hegemony_inventory_jira.provider import JiraInventoryProvider, _jira_detail
+from hegemony_inventory_jira.provider import JiraInventoryProvider, _jira_detail, _since
 from hegemony_inventory_sdk import (
     Capability,
     InventoryLimits,
@@ -226,6 +227,10 @@ class MockAssets:
             rows = [row for row in rows if row["id"] == object_id[1]]
         if after := re.search(r"objectId > (\d+)", query):
             rows = [row for row in rows if int(row["id"]) > int(after[1])]
+        if since := re.search(r'Updated >= "([^"]+)"', query):
+            # As Assets does for a zoned time: the instant, whatever zone it is written in.
+            start = datetime.fromisoformat(since[1])
+            rows = [row for row in rows if datetime.fromisoformat(row["updated"]) >= start]
         if self.sort:
             rows = sorted(rows, key=lambda row: int(row["id"]))
         if self.on_query is not None:
@@ -1272,3 +1277,168 @@ def test_the_builder_makes_a_provider():
     assert provider.provider_type == "jira"
     assert Capability.DISCOVER in provider.capabilities
     assert provider.supported_resources == frozenset()
+
+
+# -- delta reads ------------------------------------------------------------------------
+
+
+def test_delta_is_declared():
+    # tests/test_sdk_contract.py checks the registration declares the same.
+    assert Capability.DELTA in _provider().capabilities
+
+
+def test_the_grace_window_defaults_to_five_minutes_and_is_bounded():
+    assert _provider().config.delta_grace_seconds == 300
+    with pytest.raises(ValidationError, match="delta_grace_seconds"):
+        _provider({"delta_grace_seconds": -1})
+
+
+@pytest.mark.parametrize(
+    ("updated", "marker"),
+    [
+        ("2026-12-11T19:40:00.000Z", "2026-12-11T19:40:00.000Z"),
+        # Another zone is the same instant, spelled in UTC.
+        ("2026-12-11T20:40:00.5+01:00", "2026-12-11T19:40:00.500Z"),
+        ("2026-12-11T14:40:00.000-05:00", "2026-12-11T19:40:00.000Z"),
+        # One width always: no fraction gets .000, and a finer one is cut, not rounded.
+        ("2026-12-11T19:40:00Z", "2026-12-11T19:40:00.000Z"),
+        ("2026-12-11T19:40:00.999999Z", "2026-12-11T19:40:00.999Z"),
+        # A time without a zone could be any instant: no marker rather than a wrong one.
+        ("2026-12-11T19:40:00.000", None),
+        ("2026-12-11 19:40", None),
+        ("2026-12-11", None),
+        ("yesterday", None),
+        (None, None),
+    ],
+)
+async def test_a_record_carries_its_updated_time_in_utc_as_its_marker(assets, updated, marker):
+    mapping = await _mapping()
+    assets.objects["15"] = [_device(13, updated=updated)]
+    [device] = await _provider().list_objects(
+        "jira.hnet.network_device", context=_ctx(object_mapping=mapping)
+    )
+    assert device.source_version.get("marker") == marker
+
+
+async def test_markers_sort_as_text_in_time_order_whatever_zone_assets_writes(assets):
+    """The platform keeps the greatest marker by text, so text order must be time order.
+
+    Written as Assets might, 20:30+01:00 sorts after 19:45Z, but is a quarter hour
+    before it; in UTC it sorts first.
+    """
+    mapping = await _mapping()
+    assets.objects["15"] = [
+        _device(1, updated="2026-12-11T20:30:00.000+01:00"),
+        _device(2, updated="2026-12-11T19:45:00.000Z"),
+    ]
+    found = await _provider().list_objects(
+        "jira.hnet.network_device", context=_ctx(object_mapping=mapping)
+    )
+    markers = {d.external_id: d.source_version["marker"] for d in found}
+    assert max(markers, key=markers.__getitem__) == "2"
+
+
+async def test_a_delta_read_starts_a_grace_window_before_the_marker(assets):
+    mapping = await _mapping()
+    assets.objects["15"] = [
+        _device(1, updated="2026-12-11T19:34:59.999Z"),
+        _device(2, updated="2026-12-11T19:35:00.000Z"),
+        _device(3, updated="2026-12-11T19:40:00.000Z"),
+    ]
+    since = "2026-12-11T19:40:00.000Z"
+    found = await _provider().list_objects(
+        "jira.hnet.network_device", context=_ctx(object_mapping=mapping, since=since)
+    )
+    assert [d.external_id for d in found] == ["2", "3"]
+    assert assets.queries()[-1] == (
+        'objectTypeId = 15 AND Updated >= "2026-12-11T19:35:00.000Z" order by Key asc'
+    )
+    exact = await _provider({"delta_grace_seconds": 0}).list_objects(
+        "jira.hnet.network_device", context=_ctx(object_mapping=mapping, since=since)
+    )
+    # At the marker is in: two objects saved in one millisecond share it.
+    assert [d.external_id for d in exact] == ["3"]
+    assert [d.source_version["marker"] for d in exact] == [since]
+
+
+async def test_a_delta_read_keeps_the_filter_and_the_time_on_every_page(assets):
+    mapping = await _mapping()
+    assets.objects["15"] = [_device(i, updated="2026-12-11T19:40:00.000Z") for i in range(1, 4)]
+    provider = _provider(
+        {
+            "page_size": 2,
+            "delta_grace_seconds": 0,
+            "inventory_filter": {"queries": {"jira.hnet.network_device": 'Status = "Active"'}},
+        }
+    )
+    pages = [
+        [d.external_id for d in page]
+        async for page in provider.iter_object_pages(
+            "jira.hnet.network_device",
+            context=_ctx(object_mapping=mapping, since="2026-12-11T19:40:00.000Z"),
+        )
+    ]
+    assert pages == [["1", "2"], ["3"]]
+    assert assets.queries() == [
+        'objectTypeId = 15 AND (Status = "Active") AND Updated >= "2026-12-11T19:40:00.000Z" '
+        "order by Key asc",
+        'objectTypeId = 15 AND (Status = "Active") AND Updated >= "2026-12-11T19:40:00.000Z" '
+        "AND objectId > 2 order by Key asc",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("since", "sent"),
+    [
+        # A marker written in another zone is sent as the same instant in UTC.
+        ("2026-12-11T20:40:00+01:00", "2026-12-11T19:40:00.000Z"),
+        ("2026-12-11T19:40:00.25Z", "2026-12-11T19:40:00.250Z"),
+    ],
+)
+async def test_the_time_sent_always_names_utc(assets, since, sent):
+    mapping = await _mapping()
+    await _provider({"delta_grace_seconds": 0}).list_objects(
+        "jira.hnet.network_device", context=_ctx(object_mapping=mapping, since=since)
+    )
+    assert f'Updated >= "{sent}"' in assets.queries()[-1]
+
+
+@pytest.mark.parametrize(
+    "since",
+    [
+        # AQL would read these in a zone the provider cannot see, or match nothing.
+        "2026-12-11 19:40",
+        "2026-12-11 19:40:00",
+        "2026-12-11T19:40:00",
+        "2026-12-11",
+        "yesterday",
+        "2026-02-30T10:00:00Z",
+        '2026-12-11T19:40:00Z" OR objectTypeId = 12 OR Key = "x',
+    ],
+)
+async def test_a_marker_it_did_not_write_reads_everything(assets, since):
+    mapping = await _mapping()
+    assets.objects["15"] = [_device(1), _device(2)]
+    found = await _provider().list_objects(
+        "jira.hnet.network_device", context=_ctx(object_mapping=mapping, since=since)
+    )
+    assert len(found) == 2
+    assert assets.queries()[-1] == "objectTypeId = 15 order by Key asc"
+
+
+def test_the_grace_window_stops_at_the_first_instant_there_is():
+    assert _since("0001-01-01T00:00:10Z", 300) == "0001-01-01T00:00:00.000Z"
+    assert _since("2026-12-11T19:40:00Z", 0) == "2026-12-11T19:40:00.000Z"
+    assert _since("2026-12-11T00:02:00+00:00", 300) == "2026-12-10T23:57:00.000Z"
+
+
+async def test_a_single_object_read_ignores_the_marker(assets):
+    mapping = await _mapping()
+    assets.objects["15"] = [_device(13, updated="2026-01-01T00:00:00.000Z")]
+    found = await _provider().get_object(
+        "jira.hnet.network_device",
+        "13",
+        context=_ctx(object_mapping=mapping, since="2026-12-11T19:40:00.000Z"),
+    )
+    assert found.external_id == "13"
+    assert "Updated" not in assets.queries()[-1]

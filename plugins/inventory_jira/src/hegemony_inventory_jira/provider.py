@@ -23,6 +23,11 @@ created during a read lands on the last page, and one read twice is kept once.
 attribute stores the referenced object's label and makes an edge to its id; a status
 stores the status name. Only the first referenced object of a multi-valued reference
 makes an edge.
+
+**Delta reads.** Every object carries ``updated``, an ISO 8601 time with its zone. Its
+UTC spelling to the millisecond is the object's marker, and a delta read adds
+``Updated >= "<marker less delta_grace_seconds>"``, always with ``Z``: AQL reads a time
+without a zone in a zone the provider cannot see (see :func:`_since`).
 """
 
 from __future__ import annotations
@@ -32,6 +37,7 @@ import builtins
 from collections.abc import AsyncGenerator, AsyncIterator, Iterable, Mapping
 from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
 from time import monotonic
 from typing import Any
 from urllib.parse import quote, urlencode
@@ -118,6 +124,54 @@ def _digits(value: Any) -> str | None:
         return None
     text = text.lstrip("0") or "0"
     return text if len(text) <= _MAX_ID_DIGITS else None
+
+
+def _stamp(value: Any) -> datetime | None:
+    """An Assets time, ``2026-12-11T19:34:07.097Z``, as an aware time in UTC.
+
+    Only a time that names its zone is read. A bare one could be in any zone, and a
+    marker read in the wrong one would move a delta read hours past a change.
+    """
+    if not isinstance(value, str) or not value.strip() or len(value) > 64:
+        return None
+    try:
+        stamp = datetime.fromisoformat(value.strip())
+        if stamp.tzinfo is None or stamp.utcoffset() is None:
+            return None
+        return stamp.astimezone(UTC)
+    except (OverflowError, ValueError):
+        return None
+
+
+def _spell(stamp: datetime) -> str:
+    """``stamp`` in UTC to the millisecond, with ``Z``: ``2026-12-11T19:34:07.097Z``.
+
+    One width and one zone, so the platform's text comparison of two markers is their
+    time order. Assets keeps milliseconds; anything finer is cut, never rounded up, so
+    a marker is never later than the time it stands for.
+    """
+    naive = stamp.astimezone(UTC).replace(tzinfo=None)
+    return naive.isoformat(timespec="milliseconds") + "Z"
+
+
+def _since(marker: str, grace_seconds: int) -> str | None:
+    """Where a delta read from ``marker`` starts, as AQL reads it; ``None`` for none.
+
+    AQL reads a date without a zone in a zone the provider cannot see. On a Jira Cloud
+    site whose account and server time were Europe/Prague, ``yyyy-MM-dd HH:mm`` was
+    read as UTC, and ``yyyy-MM-dd HH:mm:ss`` matched nothing at all rather than
+    failing. An ISO 8601 time ending in ``Z`` was read as that instant, to the
+    millisecond, so that is the only form sent. A marker this provider cannot read
+    gives ``None``: the read is a full one, more rather than less.
+    """
+    stamp = _stamp(marker)
+    if stamp is None:
+        return None
+    try:
+        stamp -= timedelta(seconds=grace_seconds)
+    except OverflowError:
+        stamp = datetime.min.replace(tzinfo=UTC)
+    return _spell(stamp)
 
 
 @dataclass(frozen=True, slots=True)
@@ -362,7 +416,9 @@ class _Catalogue:
 
 class JiraInventoryProvider(InventoryProvider):
     provider_type = "jira"
-    capabilities = frozenset({Capability.READ, Capability.QUERY, Capability.DISCOVER})
+    capabilities = frozenset(
+        {Capability.READ, Capability.QUERY, Capability.DISCOVER, Capability.DELTA}
+    )
     # Every family is discovered; devices and sites are projected from two of them, so
     # the platform must not ask for those through query_devices/list_sites.
     supported_resources: frozenset[str] = frozenset()
@@ -589,14 +645,23 @@ class JiraInventoryProvider(InventoryProvider):
         operation: str,
         *,
         object_id: str | None = None,
+        since: str | None = None,
     ) -> str:
-        """``objectTypeId = N AND (<filter>) AND <query> order by Key asc``."""
+        """``objectTypeId = N AND (<filter>) AND <since> AND <query> order by Key asc``.
+
+        ``since`` is a marker the platform handed back; the read starts
+        ``delta_grace_seconds`` before it (see :func:`_since`).
+        """
         clauses = [f"objectTypeId = {family.type_id}"]
         if object_id is not None:
             clauses.append(f"objectId = {object_id}")
         configured = self.config.inventory_filter.queries.get(family.mapping.object_type)
         if configured:
             clauses.append(f"({configured})")
+        start = _since(since, self.config.delta_grace_seconds) if since else None
+        if start is not None:
+            # At or after, not after: two objects saved in one millisecond share a time.
+            clauses.append(f'Updated >= "{start}"')
         names = {attribute.key: attribute.name for attribute in attributes}
         names["object_key"] = "Key"
         for key, value in sorted((query or {}).items()):
@@ -738,7 +803,7 @@ class JiraInventoryProvider(InventoryProvider):
         async with self._reader(context.operation) as reader:
             family = family or await self._resolve(reader, object_type, context)
             attributes = await self._type_attributes(reader, family.type_id, context.operation)
-            aql = self._aql(family, attributes, query, context.operation)
+            aql = self._aql(family, attributes, query, context.operation, since=context.since)
             # A preview reads no more than it shows.
             size = min(limit, self.config.page_size) if limit else None
             pages = self._pages(reader, aql, attributes, context.operation, size=size)
@@ -763,7 +828,7 @@ class JiraInventoryProvider(InventoryProvider):
         async with self._reader(context.operation) as reader:
             family = family or await self._resolve(reader, object_type, context)
             attributes = await self._type_attributes(reader, family.type_id, context.operation)
-            aql = self._aql(family, attributes, query, context.operation)
+            aql = self._aql(family, attributes, query, context.operation, since=context.since)
             pages = self._pages(reader, aql, attributes, context.operation)
             async with aclosing(pages):
                 async for records in pages:
@@ -805,8 +870,13 @@ class JiraInventoryProvider(InventoryProvider):
         )
 
     def _describe(self, family: _Family, record: Mapping[str, Any]) -> ObjectDescriptor:
-        """One record as a descriptor, with its link into Jira's Assets UI."""
+        """One record as a descriptor, with its link into Jira's Assets UI and marker."""
         descriptor = map_record(record, family.mapping, provider_id=self.id)
+        stamp = _stamp(record.get("updated"))
+        if stamp is not None:
+            descriptor = replace(
+                descriptor, source_version={**descriptor.source_version, "marker": _spell(stamp)}
+            )
         if not descriptor.external_id:
             return descriptor
         public = str(self.config.public_url or self.config.url).rstrip("/")

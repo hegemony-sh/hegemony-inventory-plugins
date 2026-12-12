@@ -327,6 +327,18 @@ class JiraProviderConfig(BaseModel):
     page_size: int = Field(
         100, ge=1, le=1000, description="Number of Assets objects requested per page."
     )
+    delta_grace_seconds: int = Field(
+        300,
+        ge=0,
+        le=86_400,
+        description=(
+            "How far behind the recorded marker a delta read starts, in seconds. A delta "
+            "read asks for objects whose Updated time is at or after the newest one the "
+            "previous pass saw; an object saved in a transaction that committed after "
+            "that pass can carry an older time. The window re-reads the tail of the "
+            "previous pass to catch it."
+        ),
+    )
     timeout_seconds: float = Field(10.0, gt=0, le=120)
     max_response_bytes: int = Field(
         64 * 1024 * 1024,

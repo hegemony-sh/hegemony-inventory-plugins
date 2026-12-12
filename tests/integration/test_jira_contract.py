@@ -12,6 +12,8 @@ breaks what the provider reads fails here, not in an operator's sync.
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 import pytest
 
 from hegemony_inventory_jira import JiraInventoryProvider
@@ -104,7 +106,13 @@ def expected_inventory(seeded: jira_seed.Seeded) -> ExpectedInventory:
 class TestJiraProviderContract(InventoryProviderContract):
     @pytest.fixture
     def make_provider(self, seeded):
-        return lambda: jira_provider(PROVIDER_ID)
+        # No grace window: the seed's objects were saved seconds apart, so the default
+        # 300 s would put most of them inside a delta read and hide a wrong boundary.
+        return lambda: jira_provider(PROVIDER_ID, delta_grace_seconds=0)
+
+    @pytest.fixture
+    def delta_exact(self) -> bool:
+        return True  # make_provider has no grace window
 
     @pytest.fixture
     def expected(self, seeded) -> ExpectedInventory:
@@ -215,3 +223,25 @@ class TestJiraProviderContract(InventoryProviderContract):
         ids = [o.external_id for page in pages for o in page]
         assert len(pages) == 10
         assert sorted(ids) == sorted(seeded.devices.values())
+
+    async def test_a_delta_read_names_its_time_in_utc_whatever_the_marker_zone(self, seeded):
+        """Assets reads a zone-less time in a zone of its own; the provider sends UTC.
+
+        The account's profile and the site run on Europe/Prague. A marker written an hour
+        ahead in +01:00 is the same instant, so it must read the same objects, and only
+        the ones at or after it.
+        """
+        provider = jira_provider(PROVIDER_ID, delta_grace_seconds=0)
+        everything = await provider.list_objects(DEVICES, context=context(provider, "sync"))
+        markers = sorted(o.source_version["marker"] for o in everything)
+        assert all(m.endswith("Z") and len(m) == 24 for m in markers), markers[:3]
+        # The fifth newest, so the read has some objects to leave out and some to keep.
+        marker = markers[-5]
+        utc = datetime.fromisoformat(marker)
+        prague = utc.astimezone(timezone(timedelta(hours=1))).isoformat(timespec="milliseconds")
+        want = {o.external_id for o in everything if o.source_version["marker"] >= marker}
+        for since in (marker, prague):
+            delta = await provider.list_objects(
+                DEVICES, context=context(provider, "sync", since=since)
+            )
+            assert {o.external_id for o in delta} == want, since
