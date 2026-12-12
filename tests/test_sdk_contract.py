@@ -49,6 +49,11 @@ MINIMAL_CONFIG: dict[str, dict[str, Any]] = {
         "username": "inventory@example.com",
         "api_token_ref": "{{ secret('vault://inventory/jira/api-token') }}",
     },
+    "servicenow": {
+        "url": "https://servicenow.example",
+        "username": "inventory",
+        "secret_ref": "{{ secret('vault://inventory/servicenow/password') }}",
+    },
 }
 
 
