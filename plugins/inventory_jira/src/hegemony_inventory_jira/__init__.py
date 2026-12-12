@@ -47,6 +47,7 @@ def register(registry: InventoryPluginRegistry) -> None:
             Capability.READ.value,
             Capability.QUERY.value,
             Capability.DISCOVER.value,
+            Capability.DELTA.value,
         ],
         supported_resources=[ResourceType.DEVICE.value, ResourceType.SITE.value],
         factory=build_jira_provider,

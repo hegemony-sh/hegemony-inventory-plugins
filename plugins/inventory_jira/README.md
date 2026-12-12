@@ -65,6 +65,7 @@ secret picker. The connection fields match the Jira steps in `hegemony-step-plug
 | `inventory_filter` | no | `{}` | AQL filters per object type; see [Scoping what is read](#scoping-what-is-read) |
 | `public_url` | no | `url` | Browser-accessible site URL used for source links |
 | `page_size` | no | `100` | Objects requested per page (1–1000) |
+| `delta_grace_seconds` | no | `300` | How far before the last marker a delta read starts (0–86400); see [Delta reads](#delta-reads) |
 | `timeout_seconds` | no | `10` | Per-request timeout |
 | `max_response_bytes` | no | `67108864` | Largest response body this provider will read |
 
@@ -116,6 +117,14 @@ and the newer gets its Assets id appended. Each object also carries `object_key`
 changes. A reference attribute makes an edge to the referenced object, also into a
 schema the provider does not read. For a reference that holds several objects, only the
 first makes an edge; the attribute lists every label.
+
+The edge names the family of the referenced object's own type. A reference attribute
+names one object type, but with **Include child object types** set it can also hold an
+object of a child type, which is in the child type's family, not the parent's: a
+*Facility* attribute holding a *Cage* makes an edge into `jira.hnet.cage`. A parent
+type's family holds only the parent type's own objects. When Assets does not say which
+type a referenced object has, or that type is in a schema the account cannot see, the
+edge names the attribute's type.
 
 ### Devices
 
@@ -190,10 +199,32 @@ and with it the sync, until the filter is renamed or removed.
 A caller's own query names attribute keys (`{"status": "Active"}`, or a list for any of
 several values); a value may not contain `"` or `\`.
 
-## No delta reads
+## Delta reads
 
-The provider does not declare the `delta` capability yet: every sync reads each family
-in full.
+The provider declares the `delta` capability. Every object carries `updated`, the time
+Assets last saved it, and that time is the object's marker. The platform keeps the
+newest marker a sync saw and hands it back; the next read of the family asks only for
+objects whose `Updated` time is at or after it, less `delta_grace_seconds` (300 by
+default). The window catches an object saved in a transaction that committed after the
+previous read.
+
+**Time zones.** A marker is always written in UTC to the millisecond, with `Z`
+(`2026-12-11T19:34:07.097Z`), whatever zone Assets writes `updated` in, so comparing two
+markers as text, as the platform does, puts them in time order. The read sends the same
+form: `Updated >= "2026-12-11T19:29:07.097Z"`. AQL reads a time that names no zone in a
+zone the provider cannot see, so none is ever sent. On a Jira Cloud site whose account
+profile and server time were Europe/Prague, `"2026-12-11 19:34"` was read as UTC, and
+`"2026-12-11 19:34:05"` matched no object at all, without an error. A `Z` time, or one
+with an offset such as `+01:00`, was read as that instant, to the millisecond. An object
+whose `updated` names no zone gets no marker, and a marker the provider cannot read (one
+it did not write) makes the read a full one.
+
+A delta read cannot see:
+
+- a deletion; the platform's scheduled full sync does.
+- a referenced object's new label. Renaming an object does not change `updated` on the
+  objects that reference it, so their stored label stays old until a full sync. The
+  edge, by object id, is unaffected.
 
 **Paging.** Objects are read in key order, which follows the object id. Each page asks
 for the objects after the last id already read, so an object created or deleted during a
@@ -208,15 +239,16 @@ browser reaches the site at a different address than the provider.
 
 ## Not yet
 
-- No delta reads (see above).
 - No writes back to Assets.
-- A reference attribute's edge points into the family of the object type it references.
-  Where Assets lets that attribute hold objects of a child type, such an object is
-  linked by its id under the parent type's family, not its own.
+- Delta reads miss deletions and renamed referenced objects (see
+  [Delta reads](#delta-reads)).
+- Discovery describes a reference attribute's relationship with the family of the type
+  it names only; an edge to a child type's object names the child's family (see
+  [What is read](#what-is-read)).
 - Jira Data Center's Assets (Insight) REST API is not supported; only Jira Cloud.
 
 ## Tested releases
 
 The integration tests run the provider through the shared provider contract against a
-real Jira Cloud site, nightly and by hand on `main`, over a synthetic schema with 82
+real Jira Cloud site, nightly and by hand on `main`, over a synthetic schema with 86
 objects. See `CONTRIBUTING.md` in the repository root for running them locally.
