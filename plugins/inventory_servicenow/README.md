@@ -189,7 +189,8 @@ the platform's scheduled full sync does.
 **Paging.** Pages are keyed by sys_id: each asks for the records after the last sys_id
 read, so a record created or deleted during a read never hides a live one. A page can
 come back short when ACLs hide records in it; the read goes on while `X-Total-Count`
-says more records match.
+says more records match. Without that header a short page cannot tell the end from
+hidden records, so the read fails (`PAGINATION_FAILED`) rather than end early.
 
 ## Linking back to ServiceNow
 

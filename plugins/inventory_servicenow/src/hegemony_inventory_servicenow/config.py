@@ -57,13 +57,17 @@ def check_query_value(value: str, *, in_list: bool = False) -> str:
     ``^`` joins the conditions of an encoded query, so a value holding one would end its
     condition early and start another, ``^OR`` and ``^NQ`` (a whole new query) included,
     which widens the read. Line breaks are refused with it. ``IN`` splits its value on
-    commas, so a value inside a list may not hold one either.
+    commas, so a value inside a list may not hold one either. ServiceNow runs a value
+    that starts with ``javascript:`` as a server-side script rather than comparing it, so
+    such a value is refused too.
     """
     value = value.strip()
     if not value:
         raise ValueError("filter values are required")
     if "^" in value:
         raise ValueError("ServiceNow joins query conditions with ^; a value may not hold one")
+    if value.lower().startswith("javascript:"):
+        raise ValueError("ServiceNow runs a javascript: value as a script; a value may not be one")
     if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
         raise ValueError("a filter value may not hold control characters")
     if in_list and "," in value:

@@ -17,7 +17,7 @@ ordered by sys_id, from offset 0. With offsets, a record deleted during a read m
 every later one up a place and one live record was never read. ServiceNow leaves a row
 the user's ACLs (access control rules) hide out of a page without filling its place, so
 a page can be short, or empty, while more follow: ``X-Total-Count`` (rows matching the
-query before ACLs) says whether they do. A window the ACLs empty entirely is stepped
+query before ACLs) says whether they do, and a read without it fails. A window the ACLs empty entirely is stepped
 past by offset, under the same key.
 
 **Delta reads.** Every record carries ``sys_updated_on``, in UTC as
@@ -424,9 +424,9 @@ class ServiceNowInventoryProvider(InventoryProvider):
             if fresh:
                 yield fresh
             total = _total(response.headers.get("x-total-count"))
+            # Without a total, a short page cannot tell the end from rows the ACLs hid,
+            # and ending there would leave live records unread: fail rather than guess.
             if total is None:
-                if len(rows) < size:
-                    return
                 raise self._http.error(
                     ProviderErrorCode.PAGINATION_FAILED,
                     "ServiceNow did not say how many records there are (no X-Total-Count)",

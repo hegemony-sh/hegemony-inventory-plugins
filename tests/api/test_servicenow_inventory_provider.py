@@ -298,6 +298,8 @@ def test_bearer_and_api_key_need_no_username_and_http_can_be_allowed():
         ({"field": "name", "value": "a^ORname=b"}, "joins query conditions"),
         ({"field": "name", "value": "a^NQname=b"}, "joins query conditions"),
         ({"field": "name", "value": "a\nb"}, "control characters"),
+        ({"field": "name", "value": " JavaScript:gs.getUserID()"}, "as a script"),
+        ({"field": "name", "lookup": "one_of", "value": ["a", "javascript:x"]}, "as a script"),
         ({"field": "name", "value": "  "}, "required"),
         ({"field": "name", "lookup": "one_of", "value": ["a,b"]}, "commas"),
         ({"field": "name", "lookup": "one_of", "value": []}, "between 1 and 500"),
@@ -416,7 +418,9 @@ async def test_a_query_names_an_attribute_or_a_column(servicenow):
     assert [o.name for o in by_attribute] == [o.name for o in by_column] == ["edge-1"]
 
 
-@pytest.mark.parametrize("query", [{"nmae": "x"}, {"name": "a^NQname=b"}, {"name": ["a,b"]}])
+@pytest.mark.parametrize(
+    "query", [{"nmae": "x"}, {"name": "a^NQname=b"}, {"name": ["a,b"]}, {"name": "javascript:1"}]
+)
 async def test_a_query_that_could_widen_the_read_is_refused(servicenow, query):
     servicenow.tables["cmdb_ci_netgear"] = [_gear(1)]
     with pytest.raises(InventoryProviderError) as raised:
@@ -506,14 +510,21 @@ async def test_records_out_of_sys_id_order_fail_the_read(servicenow):
     assert raised.value.envelope.code == ProviderErrorCode.PAGINATION_FAILED
 
 
-async def test_without_a_total_a_short_page_ends_the_read_and_a_full_one_fails(servicenow):
+@pytest.mark.parametrize("page_size", [2, 5])
+async def test_without_a_total_a_read_fails_short_page_or_full(servicenow, page_size):
+    """A short page without a total may be rows the ACLs hid, not the end."""
     servicenow.tables["cmdb_ci_netgear"] = [_gear(n) for n in range(1, 4)]
     servicenow.send_total = False
-    found = await _provider({"page_size": 5}).list_objects(GEAR, context=_ctx())
-    assert len(found) == 3
     with pytest.raises(InventoryProviderError) as raised:
-        await _provider({"page_size": 2}).list_objects(GEAR, context=_ctx())
+        await _provider({"page_size": page_size}).list_objects(GEAR, context=_ctx())
     assert raised.value.envelope.code == ProviderErrorCode.PAGINATION_FAILED
+
+
+async def test_without_a_total_a_limited_preview_still_reads(servicenow):
+    servicenow.tables["cmdb_ci_netgear"] = [_gear(n) for n in range(1, 4)]
+    servicenow.send_total = False
+    found = await _provider({"page_size": 5}).list_objects(GEAR, limit=2, context=_ctx())
+    assert len(found) == 2
 
 
 async def test_the_page_limit_raises_rather_than_returning_a_short_answer(servicenow):
