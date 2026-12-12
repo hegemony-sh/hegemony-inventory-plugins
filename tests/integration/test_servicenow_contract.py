@@ -54,6 +54,7 @@ LOCATIONS = "servicenow.location"
 ADAPTERS = "servicenow.network_adapter"
 ADDRESSES = "servicenow.ip_address"
 NETWORKS = "servicenow.ip_network"
+RACKS = "servicenow.rack"
 
 
 SYNTHETIC = [{"field": "name", "lookup": "starts_with", "value": seed.PREFIX}]
@@ -69,6 +70,7 @@ def _scope(seeded: seed.Seeded) -> dict[str, list[dict]]:
         DEVICES: SYNTHETIC,
         ADAPTERS: SYNTHETIC,
         NETWORKS: SYNTHETIC,
+        RACKS: SYNTHETIC,
         ADDRESSES: [{"field": "ip_address", "lookup": "one_of", "value": sorted(seeded.addresses)}],
         LOCATIONS: [
             {"field": "sys_id", "lookup": "one_of", "value": sorted(seeded.locations.values())}
@@ -138,6 +140,7 @@ def expected_inventory(seeded: seed.Seeded) -> ExpectedInventory:
             ADAPTERS: frozenset(seeded.adapters.values()),
             ADDRESSES: frozenset(seeded.addresses.values()),
             NETWORKS: frozenset(seeded.networks.values()),
+            RACKS: frozenset(seeded.racks.values()),
         },
     )
 
@@ -244,6 +247,86 @@ class TestServiceNowProviderContract(InventoryProviderContract):
         assert {e.rel: e.target_external_id for e in network.relationships}["router"] == (
             seeded.devices["hgm-edge-rtr-1"]
         )
+
+    async def test_an_adapter_has_an_edge_to_its_device(self, seeded):
+        """cmdb_ci names a CI of any class; a router's and a switch's land on network gear."""
+        provider = servicenow_provider(seeded)
+        adapters = await provider.list_objects(ADAPTERS, context=context(provider, "preview"))
+        owners = {name: owner for name, owner, _, _ in seed.ADAPTERS}
+        assert {o.name for o in adapters} == set(owners)
+        for adapter in adapters:
+            edges = {(e.rel, e.target_object_type) for e in adapter.relationships}
+            assert ("server", "servicenow.server") not in edges
+            [edge] = [e for e in adapter.relationships if e.rel == "network_gear"]
+            assert edge.target_object_type == DEVICES
+            assert edge.target_external_id == seeded.devices[owners[adapter.name]]
+
+    async def test_ci_relationships_are_edges_on_the_parent(self, seeded):
+        provider = servicenow_provider(seeded, ci_relationships=True)
+        devices = await provider.list_objects(DEVICES, context=context(provider, "preview"))
+        edges = {
+            (o.name, e.rel, e.target_object_type, e.target_external_id)
+            for o in devices
+            for e in o.relationships
+        }
+        cis = {**seeded.devices, **seeded.racks}
+        for parent, kind, child in seed.RELATIONSHIPS:
+            rel = kind.split("::")[0].lower().replace(" ", "_")
+            target = RACKS if child in seeded.racks else DEVICES
+            assert (parent, rel, target, cis[child]) in edges
+        router = await provider.get_object(
+            DEVICES, seeded.devices["hgm-edge-rtr-1"], context=context(provider, "get_object")
+        )
+        assert ("connects_to", seeded.devices["hgm-core-sw-1"]) in {
+            (e.rel, e.target_external_id) for e in router.relationships
+        }
+        # Off unless asked for.
+        plain = await servicenow_provider(seeded).get_object(
+            DEVICES, seeded.devices["hgm-edge-rtr-1"], context=context(provider, "get_object")
+        )
+        assert "connects_to" not in {e.rel for e in plain.relationships}
+
+    async def test_a_delta_read_returns_a_ci_whose_relationship_changed(self, seeded):
+        """A relationship's save does not touch its parent: the read asks cmdb_rel_ci."""
+        with seed.client() as api:
+            rows = api.get(
+                "cmdb_rel_ci",
+                params={
+                    "sysparm_query": "sys_idIN" + ",".join(seeded.relationships.values()),
+                    "sysparm_fields": "sys_id,sys_updated_on",
+                },
+            ).json()["result"]
+        stamps = {row["sys_id"]: row["sys_updated_on"] for row in rows}
+        (parent, kind, child), newest = max(
+            seeded.relationships.items(), key=lambda item: stamps[item[1]]
+        )
+        provider = servicenow_provider(seeded, ci_relationships=True, delta_grace_seconds=0)
+        delta = await provider.list_objects(
+            DEVICES, context=context(provider, "sync", since=stamps[newest])
+        )
+        [found] = [o for o in delta if o.name == parent]
+        rel = kind.split("::")[0].lower().replace(" ", "_")
+        assert (rel, {**seeded.devices, **seeded.racks}[child]) in {
+            (e.rel, e.target_external_id) for e in found.relationships
+        }
+
+    async def test_a_rack_and_what_it_holds(self, seeded):
+        provider = servicenow_provider(seeded, ci_relationships=True)
+        rack = await provider.get_object(
+            RACKS, seeded.racks["hgm-rack-1"], context=context(provider, "get_object")
+        )
+        assert rack.attributes["rack_units"] == "42"
+        assert rack.attributes["class"] == "Rack"
+        assert rack.attributes["status"] == "Installed"
+        assert {e.rel: e.target_external_id for e in rack.relationships}["location"] == (
+            seeded.locations["yurakucho"]
+        )
+        switch = await provider.get_object(
+            DEVICES, seeded.devices["hgm-core-sw-1"], context=context(provider, "get_object")
+        )
+        assert ("in_rack", RACKS, seeded.racks["hgm-rack-1"]) in {
+            (e.rel, e.target_object_type, e.target_external_id) for e in switch.relationships
+        }
 
     async def test_pages_read_everything_once(self, seeded):
         """Keyed paging, seven at a time."""

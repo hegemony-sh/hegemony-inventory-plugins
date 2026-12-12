@@ -23,6 +23,17 @@ ServiceNow writes "" for "none"; the provider reads that as no value.
 switches and firewalls as well; ``class`` names each record's own class.
 
 **Edges cite sys_ids**, which are also the external ids.
+
+**A reference to "any CI" is split by the CI's class.** A network adapter's ``cmdb_ci``
+can name a router, a server or anything else, and an edge names one family. The read
+asks for the referenced CI's class too (``cmdb_ci.sys_class_name``, a dot-walk), the
+provider asks ServiceNow which family's table holds that class, and the sys_id lands
+under ``_ci.<family>``, so each edge names one family. A CI of a class no family reads
+has no edge.
+
+**CI relationships** (``cmdb_rel_ci``) are not a column of any record: the provider
+reads them for each page of CIs when ``ci_relationships`` is set (see provider.py).
+:data:`RELATIONSHIPS` is how that table is read; it is not a family of its own.
 """
 
 from __future__ import annotations
@@ -49,6 +60,10 @@ ID_PREFIX = "servicenow."
 DISPLAY = "_display"
 #: The column every record is stamped with when saved, and the delta marker.
 UPDATED = "sys_updated_on"
+#: The column naming a record's own class (a table name).
+CLASS = "sys_class_name"
+#: Where the provider puts a CI reference split by class: ``_ci.<family name>``.
+CI_LINKS = "_ci"
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +117,12 @@ class ServiceNowObjectType:
     binding: ProjectionBinding | None = None
     #: Encoded-query conditions always applied to this family's reads.
     base_query: tuple[str, ...] = ()
+    #: Whether the table is a CI class (cmdb_ci or below): CI relationships join these.
+    ci: bool = False
+    #: A reference column naming a CI of any class, split by class into ``_ci``.
+    ci_reference: str | None = None
+    #: The families (names without the prefix) such a reference may become an edge to.
+    ci_targets: tuple[str, ...] = ()
 
     @property
     def id(self) -> str:
@@ -111,6 +132,13 @@ class ServiceNowObjectType:
     def columns_read(self) -> frozenset[str]:
         """Every column a read asks for: the ones filters may name."""
         return frozenset({"sys_id", UPDATED}) | {attr.column for attr in self.attributes.values()}
+
+    @property
+    def fields_read(self) -> frozenset[str]:
+        """Every field a read asks for: the columns, and the referenced CI's class."""
+        if self.ci_reference is None:
+            return self.columns_read
+        return self.columns_read | {f"{self.ci_reference}.{CLASS}"}
 
     @property
     def mapping(self) -> ObjectFieldMapping:
@@ -198,7 +226,7 @@ LOCATION_BINDING = ProjectionBinding(
 _CI: Mapping[str, Attr] = MappingProxyType(
     {
         "name": _value("name"),
-        "class": _label("sys_class_name"),
+        "class": _label(CLASS),
         "status": _label("install_status"),
         "operational_status": _label("operational_status"),
         "location": _label("location"),
@@ -233,6 +261,7 @@ _HARDWARE_RELATIONSHIPS = (
 OBJECT_TYPES: tuple[ServiceNowObjectType, ...] = (
     ServiceNowObjectType(
         name="network_gear",
+        ci=True,
         table="cmdb_ci_netgear",
         group="CMDB",
         display_name="Network Gear",
@@ -249,6 +278,7 @@ OBJECT_TYPES: tuple[ServiceNowObjectType, ...] = (
     ),
     ServiceNowObjectType(
         name="server",
+        ci=True,
         table="cmdb_ci_server",
         group="CMDB",
         display_name="Server",
@@ -291,12 +321,14 @@ OBJECT_TYPES: tuple[ServiceNowObjectType, ...] = (
     ),
     ServiceNowObjectType(
         name="network_adapter",
+        ci=True,
         table="cmdb_ci_network_adapter",
         group="CMDB",
         display_name="Network Adapter",
         plural="Network Adapters",
         description=(
-            "Network adapters, with the CI each belongs to (ci) and its sys_id (ci_sys_id)."
+            "Network adapters, with the CI each belongs to (ci) and its sys_id (ci_sys_id), "
+            "and an edge to that CI when it is network gear or a server."
         ),
         columns=("name", "ci", "mac_address", "ip_address"),
         search_fields=("name", "mac_address", "ip_address"),
@@ -310,10 +342,18 @@ OBJECT_TYPES: tuple[ServiceNowObjectType, ...] = (
             "ip_default_gateway": _value("ip_default_gateway"),
             "dhcp_enabled": _value("dhcp_enabled"),
         },
-        relationships=(_rel("location", "location", "location"),),
+        relationships=(
+            _rel("location", "location", "location"),
+            # cmdb_ci names a CI of any class: one edge per family it can be.
+            _rel("network_gear", "network_gear", f"{CI_LINKS}.network_gear"),
+            _rel("server", "server", f"{CI_LINKS}.server"),
+        ),
+        ci_reference="cmdb_ci",
+        ci_targets=("network_gear", "server"),
     ),
     ServiceNowObjectType(
         name="ip_address",
+        ci=True,
         table="cmdb_ci_ip_address",
         group="CMDB",
         display_name="IP Address",
@@ -337,6 +377,7 @@ OBJECT_TYPES: tuple[ServiceNowObjectType, ...] = (
     ),
     ServiceNowObjectType(
         name="ip_network",
+        ci=True,
         table="cmdb_ci_ip_network",
         group="CMDB",
         display_name="IP Network",
@@ -355,6 +396,30 @@ OBJECT_TYPES: tuple[ServiceNowObjectType, ...] = (
             _rel("router", "network_gear", "router"),
             _rel("location", "location", "location"),
         ),
+    ),
+    ServiceNowObjectType(
+        name="rack",
+        table="cmdb_ci_rack",
+        ci=True,
+        group="CMDB",
+        display_name="Rack",
+        plural="Racks",
+        description=(
+            "Racks (cmdb_ci_rack). What a rack holds is a CI relationship (In Rack): "
+            "with ci_relationships, the CI gets an in_rack edge to the rack."
+        ),
+        columns=("name", "location", "rack_units", "status"),
+        search_fields=("name", "serial_number", "asset_tag"),
+        attributes={
+            **_CI,
+            "serial_number": _value("serial_number"),
+            "asset_tag": _value("asset_tag"),
+            "manufacturer": _label("manufacturer"),
+            "model": _label("model_id"),
+            "rack_units": _value("rack_units"),
+            "rack_units_in_use": _value("rack_units_in_use"),
+        },
+        relationships=_HARDWARE_RELATIONSHIPS,
     ),
     ServiceNowObjectType(
         name="company",
@@ -390,7 +455,7 @@ OBJECT_TYPES: tuple[ServiceNowObjectType, ...] = (
         attributes={
             "name": _value("name"),
             "display_name": _value("display_name"),
-            "class": _label("sys_class_name"),
+            "class": _label(CLASS),
             "manufacturer": _label("manufacturer"),
             "model_number": _value("model_number"),
             "status": _label("status"),
@@ -401,12 +466,33 @@ OBJECT_TYPES: tuple[ServiceNowObjectType, ...] = (
     ),
 )
 
+#: How CI relationships are read: one row per relationship, the parent CI, the child
+#: CI and the child's class, and the type (``Depends on::Used by``): its stored name, which
+#: no user's language changes, and its label for a type whose name cannot be read.
+RELATIONSHIPS = ServiceNowObjectType(
+    name="ci_relationship",
+    table="cmdb_rel_ci",
+    group="CMDB",
+    display_name="CI Relationship",
+    plural="CI Relationships",
+    description="CI relationships (cmdb_rel_ci); read for the CIs' edges, not a family.",
+    attributes={
+        "parent": _value("parent"),
+        "child": _value("child"),
+        "child_class": _value(f"child.{CLASS}"),
+        "type": _label("type"),
+        "type_name": _value("type.name"),
+    },
+)
+
 BY_ID: Mapping[str, ServiceNowObjectType] = MappingProxyType(
     {entry.id: entry for entry in OBJECT_TYPES}
 )
 ALL_OBJECT_TYPE_IDS: tuple[str, ...] = tuple(sorted(BY_ID))
 DEVICE_TYPE_ID = DEVICE_BINDING.object_type
 LOCATION_TYPE_ID = LOCATION_BINDING.object_type
+#: The CI families. No class is below two of their tables, so their records never mix.
+CI_TYPES: tuple[ServiceNowObjectType, ...] = tuple(entry for entry in OBJECT_TYPES if entry.ci)
 
 
 def object_type_specs() -> tuple[ObjectTypeSpec, ...]:
