@@ -10,7 +10,8 @@ name: Integration (Nautobot)
 # and Redis as service containers; it needs no secret, so a fork's pull request runs
 # it like any other. scripts/run_nautobot_integration.py does the work, the same
 # script `task test:integration:nautobot` runs locally, and runs the shared provider
-# contract (tests/integration/test_nautobot_contract.py).
+# contract (tests/integration/test_nautobot_contract.py) and the large-data tests
+# (test_nautobot_large.py).
 #
 # The pinned versions run on pushes to `main` and pull requests that touch the
 # Nautobot provider, the SDK or the contract (the paths below), nightly and by hand. The nightly run
@@ -26,6 +27,7 @@ on:
       - "tests/contract/**"
       - "tests/integration/nautobot_seed.py"
       - "tests/integration/test_nautobot_contract.py"
+      - "tests/integration/test_nautobot_large.py"
       - "tests/integration/__init__.py"
       - "tests/integration/conftest.py"
       - "tests/inventory_fakes.py"
@@ -41,6 +43,7 @@ on:
       - "tests/contract/**"
       - "tests/integration/nautobot_seed.py"
       - "tests/integration/test_nautobot_contract.py"
+      - "tests/integration/test_nautobot_large.py"
       - "tests/integration/__init__.py"
       - "tests/integration/conftest.py"
       - "tests/inventory_fakes.py"
@@ -101,7 +104,9 @@ jobs:
     # GitHub-hosted on purpose, not vars.CI_RUNNER: a fork's pull request runs
     # this job, and it must not run on the self-hosted host (see ci.yml).
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Nautobot seeds devices more slowly than NetBox (about 4 a second through the
+    # bulk API), so the 2,000-device run needs more than NetBox's 30 minutes.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -140,6 +145,9 @@ jobs:
       NAUTOBOT_DB_PASSWORD: nautobot
       NAUTOBOT_REDIS_HOST: localhost
       NAUTOBOT_REDIS_PORT: "6379"
+      # Seeding is the slow part: a pull request seeds 500 devices, `main` and the
+      # nightly run the full 2,000, as the NetBox workflow does.
+      NAUTOBOT_LARGE_DEVICES: ${{ github.event_name == 'pull_request' && '500' || '2000' }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
@@ -155,9 +163,17 @@ jobs:
         env:
           NAUTOBOT_PYTHON: ${{ steps.nautobot-python.outputs.python-path }}
           NAUTOBOT_VERSION: ${{ matrix.nautobot }}
+        # With one small app, so the app-model discovery meets a real one: the floor
+        # plan app's newest release for each Nautobot line (2.9.x needs 2.4.20 or later,
+        # 3.0.x needs 3.1 or later). Nautobot stays pinned so the app cannot move it.
         run: |
+          case "$NAUTOBOT_VERSION" in
+            2.*) app="nautobot-floor-plan==2.9.1" ;;
+            *) app="nautobot-floor-plan==3.0.2" ;;
+          esac
           "$NAUTOBOT_PYTHON" -m venv "$RUNNER_TEMP/nautobot-venv"
-          "$RUNNER_TEMP/nautobot-venv/bin/python" -m pip install --quiet "nautobot==$NAUTOBOT_VERSION"
+          "$RUNNER_TEMP/nautobot-venv/bin/python" -m pip install --quiet \
+            "nautobot==$NAUTOBOT_VERSION" "$app"
 
       - name: Set up Python
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6
@@ -177,3 +193,4 @@ jobs:
           uv run python scripts/run_nautobot_integration.py
           --empty-database nautobot
           --nautobot-server "$RUNNER_TEMP/nautobot-venv/bin/nautobot-server"
+          --app nautobot_floor_plan

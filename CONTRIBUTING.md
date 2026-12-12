@@ -174,8 +174,10 @@ first.
 
 [`tests/integration/test_nautobot_contract.py`](tests/integration/test_nautobot_contract.py)
 runs the Nautobot provider through the same shared contract against a real
-Nautobot, over a small inventory seeded through its REST API. A plain
-`uv run pytest` skips it. The
+Nautobot, over a small inventory seeded through its REST API, and
+[`test_nautobot_large.py`](tests/integration/test_nautobot_large.py) runs the same
+large-data checks as NetBox's over 2,000 devices (`NAUTOBOT_LARGE_DEVICES` changes
+the number; CI seeds 500 on a pull request). A plain `uv run pytest` skips them. The
 [Integration (Nautobot) workflow](.github/workflows/integration-nautobot.yml)
 runs it against the long-term 2.4 line and the two newest 3.x minor versions,
 and nightly also against the newest Nautobot release.
@@ -196,7 +198,13 @@ As with NetBox, the script **empties the database** it is given (owned by
 that) and refuses to start unless `--empty-database` (the task's `DB`) names it.
 Every run drops the database schema and applies all of Nautobot's migrations
 again, which takes a few minutes; a run therefore also works after an older or
-newer Nautobot.
+newer Nautobot. Seeding the large-data devices is the slowest part (several minutes
+for 2,000); at least 400 are needed for the paging and streaming checks.
+
+The app-model discovery test needs a Nautobot app: CI installs
+`nautobot-floor-plan` beside Nautobot (2.9.1 for 2.4, 3.0.2 for 3.x) and enables it
+with `--app nautobot_floor_plan` (the task's `APP`). Without it that one test is
+skipped.
 
 ### GLPI integration tests
 

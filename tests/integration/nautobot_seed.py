@@ -21,6 +21,8 @@ import httpx
 
 URL = os.environ.get("NAUTOBOT_URL", "")
 TOKEN = os.environ.get("NAUTOBOT_TOKEN", "")
+#: The Nautobot apps the run enabled (run_nautobot_integration.py --app).
+APPS = frozenset(filter(None, os.environ.get("NAUTOBOT_APPS", "").split(",")))
 
 
 def client(token: str = TOKEN) -> httpx.Client:
@@ -31,7 +33,8 @@ def client(token: str = TOKEN) -> httpx.Client:
     )
 
 
-def create(api: httpx.Client, path: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+def create(api: httpx.Client, path: str, payload: Mapping[str, Any] | list) -> Any:
+    """POST ``payload``: one object, or a list of them, which Nautobot creates in bulk."""
     response = api.post(path, json=payload)
     if response.status_code >= 400:
         raise AssertionError(f"POST {path}: {response.status_code} {response.text[:2000]}")
@@ -47,13 +50,13 @@ def find(api: httpx.Client, path: str, **filters: str) -> dict[str, Any]:
     return results[0]
 
 
-def delete_all(api: httpx.Client, path: str, ids: Iterable[str]) -> None:
-    body = [{"id": i} for i in ids]
-    if not body:
-        return
-    response = api.request("DELETE", path, json=body)
-    if response.status_code >= 400:
-        raise AssertionError(f"DELETE {path}: {response.status_code} {response.text[:2000]}")
+def delete_all(api: httpx.Client, path: str, ids: Iterable[str], *, chunk: int = 500) -> None:
+    ids = list(ids)
+    for start in range(0, len(ids), chunk):
+        body = [{"id": i} for i in ids[start : start + chunk]]
+        response = api.request("DELETE", path, json=body)
+        if response.status_code >= 400:
+            raise AssertionError(f"DELETE {path}: {response.status_code} {response.text[:2000]}")
 
 
 @dataclass
@@ -63,6 +66,9 @@ class Seeded:
     location_types: dict[str, str] = field(default_factory=dict)
     locations: dict[str, str] = field(default_factory=dict)
     devices: dict[str, str] = field(default_factory=dict)
+    #: Each device's management interface, and the address assigned to it.
+    interfaces: dict[str, str] = field(default_factory=dict)
+    interface_ips: dict[str, str] = field(default_factory=dict)
     device_ips: dict[str, str] = field(default_factory=dict)
     ip_ids: list[str] = field(default_factory=list)
     vlans: dict[str, str] = field(default_factory=dict)
@@ -73,6 +79,12 @@ class Seeded:
     device_type: str = ""
     role: str = ""
     platform: str = ""
+    cluster_type: str = ""
+    cluster: str = ""
+    virtual_machine: str = ""
+    vm_interface: str = ""
+    vm_ip: str = ""
+    custom_field: str = ""
 
 
 def seed_contract_data(api: httpx.Client) -> Seeded:
@@ -109,6 +121,17 @@ def seed_contract_data(api: httpx.Client) -> Seeded:
         "lon01": location("London DC", site, emea),
     }
     seeded.tenant = create(api, "tenancy/tenants/", {"name": "Contract"})["id"]
+    # Defined before the devices, which then carry a value for it.
+    seeded.custom_field = create(
+        api,
+        "extras/custom-fields/",
+        {
+            "label": "Owner team",
+            "key": "owner_team",
+            "type": "text",
+            "content_types": ["dcim.device"],
+        },
+    )["id"]
     seeded.manufacturer = create(api, "dcim/manufacturers/", {"name": "Example"})["id"]
     seeded.device_type = create(
         api, "dcim/device-types/", {"manufacturer": seeded.manufacturer, "model": "Router 1000"}
@@ -144,6 +167,7 @@ def seed_contract_data(api: httpx.Client) -> Seeded:
                 "location": seeded.locations[where],
                 "status": active,
                 "tenant": seeded.tenant,
+                "custom_fields": {"owner_team": f"team-{where}"},
             },
         )
         interface = create(
@@ -165,8 +189,40 @@ def seed_contract_data(api: httpx.Client) -> Seeded:
             f"dcim/devices/{device['id']}/", json={"primary_ip4": ip["id"]}
         ).raise_for_status()
         seeded.ip_ids.append(ip["id"])
+        seeded.interfaces[name] = interface["id"]
+        seeded.interface_ips[interface["id"]] = ip["id"]
         seeded.devices[name] = device["id"]
         seeded.device_ips[name] = address
+
+    # A virtual machine whose interface holds an address: the other side of the
+    # address-to-interface table.
+    seeded.cluster_type = create(api, "virtualization/cluster-types/", {"name": "Lab"})["id"]
+    seeded.cluster = create(
+        api,
+        "virtualization/clusters/",
+        {"name": "lab-cluster", "cluster_type": seeded.cluster_type},
+    )["id"]
+    seeded.virtual_machine = create(
+        api,
+        "virtualization/virtual-machines/",
+        {"name": "vm-1", "cluster": seeded.cluster, "status": active},
+    )["id"]
+    seeded.vm_interface = create(
+        api,
+        "virtualization/interfaces/",
+        {"virtual_machine": seeded.virtual_machine, "name": "eth0", "status": active},
+    )["id"]
+    seeded.vm_ip = create(
+        api,
+        "ipam/ip-addresses/",
+        {"address": "10.0.2.1/32", "namespace": namespace, "status": active},
+    )["id"]
+    create(
+        api,
+        "ipam/ip-address-to-interface/",
+        {"ip_address": seeded.vm_ip, "vm_interface": seeded.vm_interface},
+    )
+    seeded.ip_ids.append(seeded.vm_ip)
 
     for name, vid in (("users", 120), ("voice", 130)):
         seeded.vlans[name] = create(
@@ -178,6 +234,9 @@ def seed_contract_data(api: httpx.Client) -> Seeded:
 def delete_seeded(api: httpx.Client, seeded: Seeded) -> None:
     """Remove what :func:`seed_contract_data` made, dependants first."""
     delete_all(api, "dcim/devices/", seeded.devices.values())
+    delete_all(api, "virtualization/virtual-machines/", [seeded.virtual_machine])
+    delete_all(api, "virtualization/clusters/", [seeded.cluster])
+    delete_all(api, "virtualization/cluster-types/", [seeded.cluster_type])
     delete_all(api, "ipam/ip-addresses/", seeded.ip_ids)
     delete_all(api, "ipam/vlans/", seeded.vlans.values())
     delete_all(api, "ipam/prefixes/", seeded.prefixes.values())
@@ -190,3 +249,4 @@ def delete_seeded(api: httpx.Client, seeded: Seeded) -> None:
     delete_all(api, "dcim/location-types/", [seeded.location_types["site"]])
     delete_all(api, "dcim/location-types/", [seeded.location_types["region"]])
     delete_all(api, "tenancy/tenants/", [seeded.tenant])
+    delete_all(api, "extras/custom-fields/", [seeded.custom_field])

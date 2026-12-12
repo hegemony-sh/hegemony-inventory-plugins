@@ -13,6 +13,7 @@ containers, or the ones on a laptop).
 The script writes a test-only configuration, empties the database (it drops the
 ``public`` schema), applies Nautobot's migrations from the start, creates a superuser and an API token, starts Nautobot's development server on a free loopback
 port, waits until the API answers, runs the Nautobot tests in ``tests/integration/``
+(the contract, and the large-data tests over ``NAUTOBOT_LARGE_DEVICES`` devices)
 against it and stops the server, whatever the outcome. CI and
 ``task test:integration:nautobot`` both call it, so a run on a laptop is the run CI
 does.
@@ -28,6 +29,10 @@ Database and Redis settings come from ``NAUTOBOT_DB_HOST``, ``NAUTOBOT_DB_PORT``
 point it at one made for the tests, and name it with ``--empty-database``. The run
 refuses to start unless that name is the database it would empty, so a laptop's own
 Nautobot on the default names is never emptied by accident.
+
+``--app nautobot_floor_plan`` (repeatable) enables an installed Nautobot app, so the
+app-model discovery is tested against a real one; the app's package must be installed
+in Nautobot's interpreter. The tests read the enabled apps from ``NAUTOBOT_APPS``.
 
 Extra arguments after ``--`` go to pytest::
 
@@ -151,6 +156,13 @@ def main(argv: list[str]) -> int:
         metavar="NAME",
         help="the database the run may empty; must match NAUTOBOT_DB_NAME (default nautobot)",
     )
+    parser.add_argument(
+        "--app",
+        action="append",
+        default=[],
+        metavar="PACKAGE",
+        help="an installed Nautobot app to enable, e.g. nautobot_floor_plan (repeatable)",
+    )
     args = parser.parse_args(argv)
     database = os.environ.get("NAUTOBOT_DB_NAME", "nautobot")
     if args.empty_database != database:
@@ -162,7 +174,9 @@ def main(argv: list[str]) -> int:
     command = args.nautobot_server
     with tempfile.TemporaryDirectory() as home:
         config = Path(home) / "nautobot_config.py"
-        config.write_text(CONFIGURATION, encoding="utf-8")
+        config.write_text(
+            CONFIGURATION + f"PLUGINS = {[str(app) for app in args.app]!r}\n", encoding="utf-8"
+        )
         env = {
             **os.environ,
             "NAUTOBOT_ROOT": home,
@@ -201,6 +215,7 @@ def main(argv: list[str]) -> int:
                     "NAUTOBOT_URL": url,
                     "NAUTOBOT_TOKEN": token,
                     "NAUTOBOT_VERSION": version,
+                    "NAUTOBOT_APPS": ",".join(args.app),
                 }
                 return subprocess.run(
                     [
@@ -208,6 +223,7 @@ def main(argv: list[str]) -> int:
                         "-m",
                         "pytest",
                         "tests/integration/test_nautobot_contract.py",
+                        "tests/integration/test_nautobot_large.py",
                         "-m",
                         "integration",
                         "-v",

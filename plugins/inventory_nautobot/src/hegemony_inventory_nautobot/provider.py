@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import builtins
 import uuid
-from collections.abc import AsyncIterator, Iterable, Mapping
+from collections.abc import AsyncIterator, Iterable, Iterator, Mapping
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from time import monotonic
 from typing import Any
 from urllib.parse import quote, urlencode
+
+import httpx
 
 from hegemony_inventory_sdk import (
     Capability,
@@ -23,6 +25,8 @@ from hegemony_inventory_sdk import (
     InventoryProvider,
     InventoryProviderError,
     ObjectDescriptor,
+    ObjectFieldMapping,
+    ObjectRelationship,
     PlatformServices,
     ProjectionBinding,
     ProviderCallContext,
@@ -31,15 +35,26 @@ from hegemony_inventory_sdk import (
     ResourceRef,
     ResourceType,
     SiteRef,
+    extract_path,
     map_record,
 )
 
 from ._http import HttpSettings, HttpSource
+from .apps import app_families, family_from_mapping
 from .bindings import bindings_for
-from .catalogue import ALL_OBJECT_TYPE_IDS, BY_ID, OBJECT_TYPES, NautobotObjectType
+from .catalogue import (
+    ALL_OBJECT_TYPE_IDS,
+    BY_ID,
+    OBJECT_TYPES,
+    TENANT_TYPE_ID,
+    NautobotObjectType,
+    custom_field_attributes,
+)
 from .config import NautobotProviderConfig
 from .filters import LOOKUP_SUFFIX, intersect_queries
 
+#: Seconds allowed for Nautobot to generate its OpenAPI document, at the least.
+_SCHEMA_TIMEOUT = 120.0
 #: Records are read with each related object nested once; see catalogue.py.
 _DEPTH = "1"
 #: The order every listing asks for. Nautobot keys objects by random UUIDs, so ordering
@@ -63,6 +78,54 @@ def _query_to_expr(query: Mapping[str, Any] | None) -> str:
         else:
             pairs.append((str(key), str(value)))
     return urlencode(pairs)
+
+
+def _list_edges(
+    family: NautobotObjectType, item: Mapping[str, Any]
+) -> Iterator[ObjectRelationship]:
+    """One edge per related object in each of the family's list-valued relationships."""
+    for relationship in family.list_relationships:
+        related = extract_path(item, relationship.source)
+        if not isinstance(related, list):
+            continue
+        seen: set[str] = set()
+        for element in related:
+            raw = element.get("id") if isinstance(element, Mapping) else None
+            target = raw.strip() if isinstance(raw, str) else ""
+            if not target or target in seen:
+                continue
+            seen.add(target)
+            yield ObjectRelationship(
+                rel=relationship.rel,
+                target_object_type=relationship.target_object_type,
+                target_external_id=target,
+            )
+
+
+def _mapping(family: NautobotObjectType, context: ProviderCallContext) -> ObjectFieldMapping:
+    """``family``'s mapping, plus the attribute paths only this instance's discovery knows.
+
+    Custom fields are defined per Nautobot, so the catalogue cannot name them; discovery
+    adds one attribute per field and the platform hands that mapping back with every
+    read. Only the field map is combined, and the catalogue's own paths win where the
+    two disagree: identity, edges and the endpoint stay the plugin's.
+    """
+    shipped = family.mapping
+    discovered = context.object_mapping
+    if discovered is None or discovered.object_type != family.id or not discovered.field_map:
+        return shipped
+    field_map = {**discovered.field_map, **shipped.field_map}
+    if field_map == dict(shipped.field_map):
+        return shipped
+    return replace(shipped, field_map=field_map)
+
+
+def _installed_apps(status: Mapping[str, Any]) -> bool:
+    """Whether ``/api/status/`` lists an installed app (``plugins`` before 2.x names)."""
+    return any(
+        isinstance(status.get(key), Mapping) and bool(status.get(key))
+        for key in ("nautobot-apps", "plugins")
+    )
 
 
 def _is_uuid(value: str) -> bool:
@@ -168,15 +231,19 @@ class NautobotInventoryProvider(InventoryProvider):
 
     # -- object families ------------------------------------------------------------
 
-    def _family(self, object_type: str, operation: str) -> NautobotObjectType:
+    def _resolve(self, object_type: str, context: ProviderCallContext) -> NautobotObjectType | None:
+        """The family ``object_type`` names: from the catalogue, or an app family.
+
+        An app family exists only in the discovery that found it, so it is rebuilt from
+        the mapping the platform hands back -- and only while this provider is set to
+        discover app models, so turning that off stops their reads too.
+        """
         family = BY_ID.get(object_type)
-        if family is None:
-            raise self._http.error(
-                ProviderErrorCode.MALFORMED_QUERY,
-                f"Nautobot object type {object_type} is not supported",
-                operation,
-            )
-        return family
+        if family is not None:
+            return family
+        if self.config.discover_app_models:
+            return family_from_mapping(object_type, context.object_mapping)
+        return None
 
     async def list_objects(
         self,
@@ -187,11 +254,13 @@ class NautobotInventoryProvider(InventoryProvider):
         cursor: str | None = None,
         context: ProviderCallContext,
     ) -> builtins.list[ObjectDescriptor]:
-        if object_type not in BY_ID:
+        family = self._resolve(object_type, context)
+        if family is None:
             return await super().list_objects(
                 object_type, query, limit=limit, cursor=cursor, context=context
             )
-        family = self._family(object_type, context.operation)
+        if not self._tenant_scope_allows(family):
+            return []
         path = self._list_path(family, _query_to_expr(query), context)
         items = await self._http.paginated(
             path,
@@ -200,7 +269,8 @@ class NautobotInventoryProvider(InventoryProvider):
             # None means a complete listing; a preview passes its own cap.
             result_limit=limit,
         )
-        return [self._describe(family, item) for item in items]
+        mapping = _mapping(family, context)
+        return [self._describe(family, mapping, item) for item in items]
 
     async def iter_object_pages(
         self,
@@ -209,15 +279,21 @@ class NautobotInventoryProvider(InventoryProvider):
         *,
         context: ProviderCallContext,
     ) -> AsyncIterator[builtins.list[ObjectDescriptor]]:
-        if object_type not in BY_ID:
+        family = self._resolve(object_type, context)
+        if family is None:
             yield await super().list_objects(object_type, query, context=context)
             return
-        family = self._family(object_type, context.operation)
+        if not self._tenant_scope_allows(family):
+            # One complete, empty page: the platform then stales the rows an earlier,
+            # wider configuration stored, instead of leaving them active.
+            yield []
+            return
         path = self._list_path(family, _query_to_expr(query), context)
+        mapping = _mapping(family, context)
         async for items in self._http.iter_pages(
             path, context.operation, page_limit=self._services.limits.max_provider_pages
         ):
-            yield [self._describe(family, item) for item in items]
+            yield [self._describe(family, mapping, item) for item in items]
 
     async def get_object(
         self, object_type: str, external_id: str, *, context: ProviderCallContext
@@ -228,9 +304,16 @@ class NautobotInventoryProvider(InventoryProvider):
         through the filtered list instead: an object outside the provider's scope is
         then indistinguishable from one that does not exist.
         """
-        if object_type not in BY_ID:
+        family = self._resolve(object_type, context)
+        if family is None:
             return await super().get_object(object_type, external_id, context=context)
-        family = self._family(object_type, context.operation)
+        if not self._tenant_scope_allows(family):
+            raise self._http.error(
+                ProviderErrorCode.NOT_FOUND,
+                f"Nautobot {object_type} is not read under this provider's tenant: the "
+                "family has no tenant filter and is not in tenant_scope_exemptions",
+                context.operation,
+            )
         identifier = str(external_id).strip()
         if not _is_uuid(identifier):
             # Every Nautobot object is keyed by a UUID, so anything else names nothing.
@@ -242,8 +325,9 @@ class NautobotInventoryProvider(InventoryProvider):
             )
         scope = self._scope(family, context.operation)
         if not scope:
+            controls = urlencode((("depth", _DEPTH), *family.read_params))
             payload = await self._http.request_json(
-                f"{family.endpoint}{quote(identifier, safe='')}/?depth={_DEPTH}",
+                f"{family.endpoint}{quote(identifier, safe='')}/?{controls}",
                 context.operation,
             )
         else:
@@ -261,11 +345,39 @@ class NautobotInventoryProvider(InventoryProvider):
                     context.operation,
                 )
             payload = matches[0]
-        return self._describe(family, payload)
+        return self._describe(family, _mapping(family, context), payload)
+
+    def _tenant_filter(self, family: NautobotObjectType) -> tuple[str, str] | None:
+        """The filter that holds ``family`` to the configured tenant, if it has one."""
+        tenant = self.config.inventory_filter.tenant
+        if not tenant:
+            return None
+        if family.id == TENANT_TYPE_ID:
+            # The tenant itself: Nautobot's `tenant` filter takes a name or a UUID, the
+            # tenant list is filtered by whichever of the two was given.
+            return ("id" if _is_uuid(tenant) else "name", tenant)
+        if family.tenant_filter:
+            return ("tenant", tenant)
+        return None
+
+    def _tenant_scope_allows(self, family: NautobotObjectType) -> bool:
+        """Whether ``family`` may be read at all under the configured tenant.
+
+        Fails closed, as the NetBox provider does: a family Nautobot cannot filter by
+        tenant would be read in full, so it is read only when the operator exempted it,
+        for shared reference data or a token whose permissions draw the boundary.
+        """
+        scope = self.config.inventory_filter
+        if not scope.tenant:
+            return True
+        return self._tenant_filter(family) is not None or family.id in scope.tenant_scope_exemptions
 
     def _scope(self, family: NautobotObjectType, operation: str) -> str:
         """The filters this provider always applies to ``family``: built in and configured."""
         query = family.base_query
+        tenant_filter = self._tenant_filter(family)
+        if tenant_filter is not None:
+            query = self._intersect(query, urlencode([tenant_filter]), operation=operation)
         for rule in self.config.inventory_filter.queries.get(family.id, ()):
             parameter = f"{rule.field}{LOOKUP_SUFFIX[rule.lookup]}"
             query = self._intersect(
@@ -294,7 +406,12 @@ class NautobotInventoryProvider(InventoryProvider):
                 urlencode({"last_updated__gte": self._since_with_grace(context.since)}),
                 operation=context.operation,
             )
-        controls = [("limit", str(self.config.page_size)), ("depth", _DEPTH), *_ORDERING]
+        controls = [
+            ("limit", str(self.config.page_size)),
+            ("depth", _DEPTH),
+            *family.read_params,
+            *_ORDERING,
+        ]
         tail = urlencode(controls)
         return f"{family.endpoint}?{query}&{tail}" if query else f"{family.endpoint}?{tail}"
 
@@ -322,9 +439,11 @@ class NautobotInventoryProvider(InventoryProvider):
             return naive.isoformat(timespec="microseconds") + "Z"
         return earlier.isoformat()
 
-    def _describe(self, family: NautobotObjectType, item: Mapping[str, Any]) -> ObjectDescriptor:
+    def _describe(
+        self, family: NautobotObjectType, mapping: ObjectFieldMapping, item: Mapping[str, Any]
+    ) -> ObjectDescriptor:
         """One record as a descriptor, with its source link and delta marker."""
-        descriptor = map_record(item, family.mapping, provider_id=self.id)
+        descriptor = map_record(item, mapping, provider_id=self.id)
         descriptive = dict(descriptor.descriptive)
         link = self._http.provider_url([(item.get("url"), True)])
         if link:
@@ -333,7 +452,12 @@ class NautobotInventoryProvider(InventoryProvider):
         marker = item.get("last_updated")
         if family.delta and isinstance(marker, str) and marker:
             source_version["marker"] = marker
-        return replace(descriptor, descriptive=descriptive, source_version=source_version)
+        return replace(
+            descriptor,
+            descriptive=descriptive,
+            source_version=source_version,
+            relationships=(*descriptor.relationships, *_list_edges(family, item)),
+        )
 
     # -- connection test and discovery --------------------------------------------------
 
@@ -381,10 +505,76 @@ class NautobotInventoryProvider(InventoryProvider):
         config. Unlike the connection test, a failure is raised: the caller asked for a
         description and there is none to give.
         """
-        version = self._version(await self._status(context.operation))
+        status = await self._status(context.operation)
+        version = self._version(status)
+        warnings: list[str] = []
+        custom_fields = await self._custom_fields(context.operation, warnings)
+        families = tuple(
+            entry.with_attributes(
+                custom_field_attributes(custom_fields, content_type=entry.content_type)
+            )
+            for entry in OBJECT_TYPES
+        )
+        if self.config.discover_app_models and _installed_apps(status):
+            families += tuple(await self._app_families(context.operation, warnings))
         return DiscoveryResult(
             source_version=version,
-            object_types=tuple(entry.spec for entry in OBJECT_TYPES),
-            mappings={entry.id: entry.mapping for entry in OBJECT_TYPES},
+            object_types=tuple(entry.spec for entry in families),
+            mappings={entry.id: entry.mapping for entry in families},
             bindings=bindings_for(self.config, object_types=ALL_OBJECT_TYPE_IDS),
+            warnings=tuple(warnings),
         )
+
+    async def _app_families(
+        self, operation: str, warnings: builtins.list[str]
+    ) -> builtins.list[NautobotObjectType]:
+        """The families of installed apps, from Nautobot's OpenAPI document.
+
+        Generating the document takes Nautobot several seconds, so the read gets a
+        timeout of its own. A failure costs the app families, not the discovery: the
+        built-in families do not depend on it, and the warning says what was lost.
+        """
+        client = self._http.client()
+        client.timeout = httpx.Timeout(max(self.config.timeout_seconds, _SCHEMA_TIMEOUT))
+        try:
+            async with client:
+                document = await self._http.request_json(
+                    "/api/swagger.json", operation, client=client
+                )
+        except InventoryProviderError as exc:
+            warnings.append(
+                "App models were not discovered: Nautobot's OpenAPI document "
+                f"(/api/swagger.json) could not be read: {exc.envelope.message}"
+            )
+            return []
+        families, problems = app_families(document)
+        warnings.extend(problems)
+        return families
+
+    async def _custom_fields(
+        self, operation: str, warnings: builtins.list[str]
+    ) -> builtins.list[dict[str, Any]]:
+        """Every custom field this instance defines, or none if the token may not see them.
+
+        Viewing custom fields is a Nautobot permission of its own, and a token scoped to
+        the inventory may lack it. That costs the per-field attributes, not the families:
+        each object still carries all of its fields packed in ``custom_fields``, so the
+        discovery goes on and says what was left out.
+        """
+        try:
+            return await self._http.paginated(
+                f"/api/extras/custom-fields/?{urlencode({'limit': self.config.page_size})}",
+                operation,
+                page_limit=self._services.limits.max_provider_pages,
+                # No cap: a field dropped here is an attribute the families never offer.
+                result_limit=None,
+            )
+        except InventoryProviderError as exc:
+            if exc.envelope.code != ProviderErrorCode.AUTH_FAILED:
+                raise
+            warnings.append(
+                "Custom fields were not read: this token may not view "
+                "/api/extras/custom-fields/, so each object keeps its custom fields only "
+                "in the custom_fields attribute"
+            )
+            return []

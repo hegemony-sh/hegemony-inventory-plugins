@@ -17,16 +17,18 @@ from collections.abc import Iterator
 import pytest
 
 from hegemony_inventory_nautobot import NautobotInventoryProvider
-from hegemony_inventory_sdk import InventoryLimits, InventoryProviderError, ProviderErrorCode
+from hegemony_inventory_nautobot.catalogue import BY_ID
+from hegemony_inventory_sdk import InventoryProviderError, ProviderErrorCode
 from tests.contract.inventory_contract import (
     ExpectedDevice,
     ExpectedInventory,
     ExpectedSite,
     InventoryProviderContract,
     context,
+    read_family,
 )
 from tests.integration import nautobot_seed
-from tests.inventory_fakes import FakePlatformServices
+from tests.integration.conftest import nautobot_provider
 
 pytestmark = [
     pytest.mark.integration,
@@ -37,24 +39,9 @@ pytestmark = [
 ]
 
 PROVIDER_ID = "nautobot:contract"
-TOKEN_REF = "{{ secret('vault://inventory/nautobot/token') }}"
+APP = "nautobot.app."
 # A token Nautobot never issued, shaped like a real one.
 WRONG_TOKEN = "2" * 40
-
-
-def nautobot_provider(provider_id: str, *, token: str | None = None, **config):
-    return NautobotInventoryProvider(
-        provider_id=provider_id,
-        config={"url": nautobot_seed.URL, "token_ref": TOKEN_REF, **config},
-        services=FakePlatformServices(
-            token=nautobot_seed.TOKEN if token is None else token,
-            provider_id=provider_id,
-            provider_type="nautobot",
-            limits=InventoryLimits(
-                max_provider_pages=100, max_run_targets=100_000, max_preview_devices=500
-            ),
-        ),
-    )
 
 
 @pytest.fixture(scope="module")
@@ -186,3 +173,113 @@ class TestNautobotProviderContract(InventoryProviderContract):
             edges = {edge.rel: edge.target_external_id for edge in obj.relationships}
             assert edges["namespace"] == seeded.namespace, obj.name
             assert edges["parent"] == seeded.prefixes["10.0.0.0/16"], obj.name
+
+    async def test_addresses_link_to_the_interfaces_they_are_assigned_to(self, seeded):
+        """Read inline from the address on 2.4 and 3.x alike (3.x needs exclude_m2m=false)."""
+        provider = nautobot_provider(PROVIDER_ID)
+        objects = await provider.list_objects(
+            "nautobot.ip_address", context=context(provider, "preview")
+        )
+        edges = {
+            obj.external_id: sorted(
+                (edge.rel, edge.target_external_id)
+                for edge in obj.relationships
+                if edge.rel in {"interface", "vm_interface"}
+            )
+            for obj in objects
+        }
+        for interface, address in seeded.interface_ips.items():
+            assert edges[address] == [("interface", interface)]
+        assert edges[seeded.vm_ip] == [("vm_interface", seeded.vm_interface)]
+        # The single-object read renders the same edges.
+        one = await provider.get_object(
+            "nautobot.ip_address", seeded.vm_ip, context=context(provider, "get_object")
+        )
+        assert ("vm_interface", seeded.vm_interface) in {
+            (edge.rel, edge.target_external_id) for edge in one.relationships
+        }
+
+    async def test_custom_fields_arrive_as_attributes_of_their_own(self, seeded):
+        """Discovery offers each custom field; a read with that mapping fills it."""
+        provider = nautobot_provider(PROVIDER_ID)
+        discovery = await provider.discover(context=context(provider, "discover"))
+        mapping = discovery.mappings["nautobot.device"]
+        assert mapping.field_map["custom_field_owner_team"] == "custom_fields.owner_team"
+        assert "custom_field_owner_team" not in discovery.mappings["nautobot.rack"].field_map
+        objects = await provider.list_objects(
+            "nautobot.device",
+            context=context(provider, "preview", object_mapping=mapping),
+        )
+        by_name = {obj.name: obj.attributes for obj in objects}
+        assert by_name["edge-router-1"]["custom_field_owner_team"] == "team-ams01"
+        assert by_name["edge-router-2"]["custom_field_owner_team"] == "team-lon01"
+        assert by_name["edge-router-1"]["custom_fields"]["owner_team"] == "team-ams01"
+
+    async def test_a_tenant_scopes_what_is_read(self, seeded):
+        """Every family marked as tenant-filtered takes the filter on this release."""
+        provider = nautobot_provider(PROVIDER_ID, inventory_filter={"tenant": "Contract"})
+        for family in BY_ID.values():
+            # A family Nautobot cannot filter by tenant reads as empty, without a request;
+            # one that can must not be refused with "Unknown filter field".
+            await provider.list_objects(family.id, limit=1, context=context(provider, "preview"))
+        devices = await provider.list_objects(
+            "nautobot.device", context=context(provider, "preview")
+        )
+        assert {obj.external_id for obj in devices} == set(seeded.devices.values())
+        # The seeded addresses have no tenant, so none of them is read.
+        assert not await provider.list_objects(
+            "nautobot.ip_address", context=context(provider, "preview")
+        )
+        tenants = await provider.list_objects(
+            "nautobot.tenant", context=context(provider, "preview")
+        )
+        assert [obj.external_id for obj in tenants] == [seeded.tenant]
+        by_id = nautobot_provider(PROVIDER_ID, inventory_filter={"tenant": seeded.tenant})
+        tenants = await by_id.list_objects("nautobot.tenant", context=context(by_id, "preview"))
+        assert [obj.external_id for obj in tenants] == [seeded.tenant]
+        devices = await by_id.list_objects("nautobot.device", context=context(by_id, "preview"))
+        assert len(devices) == len(seeded.devices)
+
+    @pytest.mark.skipif(
+        "nautobot_floor_plan" not in nautobot_seed.APPS,
+        reason="needs the nautobot_floor_plan app; see run_nautobot_integration.py --app",
+    )
+    async def test_an_installed_apps_models_are_offered_when_asked_for(self, seeded):
+        """App families come from Nautobot's own schema and read like any other family."""
+        plain = nautobot_provider(PROVIDER_ID)
+        discovery = await plain.discover(context=context(plain, "discover"))
+        assert not [type_id for type_id in discovery.mappings if type_id.startswith(APP)]
+
+        with nautobot_seed.client() as api:
+            floor_plan = nautobot_seed.create(
+                api,
+                "plugins/floor-plan/floor-plans/",
+                {
+                    "location": seeded.locations["ams01"],
+                    "x_size": 4,
+                    "y_size": 3,
+                    "tile_width": 100,
+                    "tile_depth": 100,
+                },
+            )
+        try:
+            provider = nautobot_provider(PROVIDER_ID, discover_app_models=True)
+            discovery = await provider.discover(context=context(provider, "discover"))
+            family = APP + "floor-plan.floor-plans"
+            assert family in discovery.mappings, sorted(discovery.mappings)
+            assert APP + "floor-plan.floor-plan-tiles" in discovery.mappings
+            mapping = discovery.mappings[family]
+            objects = await read_family(provider, family, discovery=discovery)
+            [obj] = [o for o in objects if o.external_id == floor_plan["id"]]
+            assert obj.attributes["x_size"] == 4
+            assert obj.attributes["is_tile_movable"] in {True, False}
+            assert "Amsterdam DC" in obj.attributes["location"]
+            one = await provider.get_object(
+                family,
+                floor_plan["id"],
+                context=context(provider, "get_object", object_mapping=mapping),
+            )
+            assert one.attributes == obj.attributes
+        finally:
+            with nautobot_seed.client() as api:
+                nautobot_seed.delete_all(api, "plugins/floor-plan/floor-plans/", [floor_plan["id"]])

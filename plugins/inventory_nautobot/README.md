@@ -38,9 +38,10 @@ picker.
 | `status_map` | no | built-in | Maps a device status name (compared in lower case) to a maintenance state: `active`, `maintenance` or `disabled` |
 | `field_map` | no | built-in | Maps credential references (`access_config.*`) to custom-field paths |
 | `default_access_config` | no | `{}` | Access-config defaults applied to every device |
-| `inventory_filter` | no | `{}` | Filters per object type; see [Scoping what is read](#scoping-what-is-read) |
+| `inventory_filter` | no | `{}` | A tenant and filters per object type; see [Scoping what is read](#scoping-what-is-read) |
 | `public_url` | no | connection URL | Browser-accessible Nautobot base URL used for source links |
-| `page_size` | no | `100` | Records requested per API page (1–1000) |
+| `discover_app_models` | no | `false` | Also offer the models of installed Nautobot apps as families; see [Families from Nautobot apps](#families-from-nautobot-apps) |
+| `page_size` | no | `100` | Records requested per API page (1–1000). Nautobot renders a large page slowly: a page of 1,000 devices can take longer than the default 10 s `timeout_seconds`, so raise the timeout with the page size |
 | `delta_grace_seconds` | no | `300` | How far behind the recorded marker a delta read starts |
 | `timeout_seconds` | no | `10` | Per-request timeout |
 | `max_response_bytes` | no | `67108864` | Largest response body this provider will read |
@@ -144,6 +145,33 @@ are ANDed; a caller's own query is ANDed with them, and a combination Nautobot c
 express fails rather than widening the read. Nautobot rejects a filter it does not know,
 so a misspelled field fails the sync instead of reading everything.
 
+### Mapping a Nautobot tenant
+
+Set `inventory_filter.tenant` to a Nautobot tenant name or UUID to read only that
+tenant's inventory, as the NetBox provider's `tenant_slug` does:
+
+```json
+{
+  "inventory_filter": {
+    "tenant": "Contract",
+    "tenant_scope_exemptions": ["nautobot.platform", "nautobot.device_type"]
+  }
+}
+```
+
+The tenant family is filtered to that tenant (`name=` or `id=`), and every family
+Nautobot filters by tenant gets `tenant=<value>`: `nautobot.device`, `location`, `rack`,
+`ip_address`, `prefix`, `vlan`, `vrf`, `virtual_machine`, `cluster` and `circuit`. Every
+other family is not read at all (an empty listing, and not found by id), because
+reading it would return every tenant's objects. List a family in
+`tenant_scope_exemptions` to read it in full anyway; do that only for shared reference
+data such as platforms and device types, or when the Nautobot token enforces the
+boundary. Namespaces have a tenant but are not filtered by it: Nautobot 2.4 refuses
+that filter. A rule on `tenant` naming another tenant conflicts and fails the read.
+
+Devices carry the tenant name as the descriptive attribute `tenant`, and each family
+with a tenant has a `tenant` edge to `nautobot.tenant`.
+
 ## Reading only what changed
 
 The provider declares the `delta` capability. Nautobot stamps `last_updated` on every
@@ -172,6 +200,55 @@ names. A device type's manufacturer is two levels down and is not read; the devi
 `device_type_display` (for example `Cisco C9300`), and the device type family has the
 manufacturer.
 
+## Families from Nautobot apps
+
+Nautobot apps (plugins) add models of their own under `/api/plugins/<app>/<model>/`.
+With `discover_app_models: true`, discovery offers each of them as a family
+`nautobot.app.<app>.<model>`, for example `nautobot.app.floor-plan.floor-plans`, grouped
+in the type picker as *Nautobot app <App>*. It is off by default, so a provider that does
+not set it offers exactly the built-in families.
+
+When `/api/status/` lists an installed app, discovery reads Nautobot's OpenAPI document
+(`/api/swagger.json`). That document is 15–20 MB and takes Nautobot several seconds to
+generate, so it gets a timeout of at least 120 seconds; it is not read when no app is
+installed. If it cannot be read, discovery still returns every built-in family, with a
+warning.
+
+An app family is generic. Each scalar property (text, number, boolean) becomes an
+attribute, a choice is stored as its value, a related object as its display name (rows
+are read at depth 1), and `tags`, `custom_fields` and `last_updated` are kept as on the
+built-in families. The schema does not say which model a related object is, so app
+families have no edges. A family whose endpoint filters on `last_updated` is read by
+delta; one that filters on `tenant` is scoped by `inventory_filter.tenant`, and any
+other is left out under a tenant unless listed in `tenant_scope_exemptions`.
+`inventory_filter` rules may name app families by their id.
+
+Reads go only to the app list endpoint discovery recorded; a stored mapping naming any
+other path is refused. Turning `discover_app_models` off stops the reads of app
+families, and the next discovery no longer offers them.
+
+## Custom fields
+
+Discovery reads `/api/extras/custom-fields/` and adds each custom field to the families
+it applies to as an attribute of its own, `custom_field_<key>` (the same naming as the
+NetBox provider), typed from the field's type: `integer`, `boolean`, `multi-select`
+(array) and `json` (object) keep their type, every other type is a string. Every object
+also keeps all of its custom fields packed in the `custom_fields` attribute, as before.
+
+Viewing custom fields is a Nautobot permission of its own. A token without it still
+discovers every family; the per-field attributes are left out and discovery returns a
+warning saying so. A custom field added in Nautobot appears after the next discovery.
+
+## Addresses and interfaces
+
+Nautobot assigns an IP address to interfaces through a many-to-many table
+(`/api/ipam/ip-address-to-interface/`), so one address can sit on several interfaces.
+Each `nautobot.ip_address` carries one `interface` edge per device interface and one
+`vm_interface` edge per VM interface it is assigned to; Hegemony shows the reverse
+direction on the interface. The assignments are read inline with the address
+(`exclude_m2m=false`, which Nautobot 3.x needs and 2.4 already defaults to), so no
+extra request is made.
+
 ## Linking back to Nautobot
 
 Every object carries `descriptive.provider_url`, the Nautobot UI page for it, built from
@@ -180,17 +257,14 @@ browser reaches Nautobot at a different address than the API connection.
 
 ## Not yet
 
-- No schema-driven discovery: the catalogue is fixed, so custom fields arrive only inside
-  the `custom_fields` attribute, and plugin models are not offered.
-- No tenant mapping. Use an `inventory_filter` rule on `tenant`, or a token whose
-  Nautobot permissions enforce the boundary.
-- Interfaces carry no IP-address edge: Nautobot assigns addresses to interfaces through
-  a separate many-to-many table.
+- App families carry no edges, and custom fields are not split out on them (they
+  stay in `custom_fields`).
 
 ## Tested releases
 
-The integration tests run the provider through the shared provider contract against
-real Nautobot servers on every pull request that touches it, on `main` and nightly:
+The integration tests run the provider through the shared provider contract, and
+large-data tests over 2,000 devices (500 on a pull request), against real Nautobot
+servers on every pull request that touches it, on `main` and nightly:
 the newest patch of the long-term 2.4 line and of the two newest 3.x minor versions
 (currently 2.4.48, 3.2.11 and 3.3.0). The nightly run also tries the newest Nautobot
 release. See `CONTRIBUTING.md` in the repository root for running them locally.

@@ -26,8 +26,8 @@ external id here, so an edge and the row it reaches can never disagree about the
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import dataclass, field
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any
 
@@ -129,6 +129,35 @@ class NautobotObjectType:
     #: (interfaces) answer such a filter with 400 "Unknown filter field", so those
     #: families carry no delta marker and are always read in full.
     delta: bool = True
+    #: Edges read from a list of related objects, one edge per element: ``source`` is
+    #: the list's path and each element's ``id`` is the target. The SDK's mapping reads
+    #: one target per edge, so these are applied by the provider after it.
+    list_relationships: tuple[RelationshipMapping, ...] = ()
+    #: Query parameters every read of this family sends, beside the filters: how the
+    #: record is rendered, not which records are returned.
+    read_params: tuple[tuple[str, str], ...] = ()
+    #: The Django model name, where it is not :attr:`name` without underscores.
+    model: str = ""
+    #: Whether the endpoint filters on ``tenant`` (a tenant name or UUID), which is how
+    #: a tenant scope reaches it. Set only where every supported release accepts it:
+    #: a namespace has a tenant, but Nautobot 2.4 refuses the filter on namespaces.
+    tenant_filter: bool = False
+    #: The heading in the type picker, where it is not the app's catalogue group.
+    group: str = ""
+
+    @property
+    def content_type(self) -> str:
+        """The Django label Nautobot names this family by, e.g. ``dcim.devicetype``.
+
+        Custom fields list the content types they apply to in this spelling.
+        """
+        return f"{self.app}.{self.model or self.name.replace('_', '')}"
+
+    def with_attributes(self, extra: Mapping[str, Attr]) -> NautobotObjectType:
+        """This family with ``extra`` attributes added; its own win where names meet."""
+        if not extra:
+            return self
+        return replace(self, attributes={**extra, **self.attributes})
 
     @property
     def id(self) -> str:
@@ -143,7 +172,14 @@ class NautobotObjectType:
             display_name_field="display",
             field_map={name: attr.path for name, attr in self.attributes.items()},
             relationships=self.relationships,
-            source={"endpoint": self.endpoint, "base_query": self.base_query},
+            # Everything a read needs, for a family that exists only in a discovery: an
+            # app family is rebuilt from this mapping (see apps.py).
+            source={
+                "endpoint": self.endpoint,
+                "base_query": self.base_query,
+                "delta": "true" if self.delta else "false",
+                "tenant_filter": "true" if self.tenant_filter else "false",
+            },
         )
 
     @property
@@ -153,7 +189,7 @@ class NautobotObjectType:
             display_name=self.display_name,
             plural=self.plural,
             description=self.description,
-            group=f"Nautobot {APP_GROUPS.get(self.app, self.app.upper())}",
+            group=self.group or f"Nautobot {APP_GROUPS.get(self.app, self.app.upper())}",
             field_schema={
                 "type": "object",
                 "properties": {name: attr.schema for name, attr in self.attributes.items()},
@@ -164,7 +200,7 @@ class NautobotObjectType:
                 ObjectTypeRelationshipSpec(
                     rel=relationship.rel, target_object_type=relationship.target_object_type
                 )
-                for relationship in self.relationships
+                for relationship in (*self.relationships, *self.list_relationships)
             ),
             ui=ObjectTypeUIHints(columns=self.columns, search_fields=self.search_fields),
         )
@@ -222,6 +258,7 @@ LOCATION_BINDING = ProjectionBinding(
 OBJECT_TYPES: tuple[NautobotObjectType, ...] = (
     NautobotObjectType(
         name="device",
+        tenant_filter=True,
         endpoint="/api/dcim/devices/",
         app="dcim",
         display_name="Device",
@@ -264,6 +301,7 @@ OBJECT_TYPES: tuple[NautobotObjectType, ...] = (
     ),
     NautobotObjectType(
         name="location",
+        tenant_filter=True,
         endpoint="/api/dcim/locations/",
         app="dcim",
         display_name="Location",
@@ -403,6 +441,7 @@ OBJECT_TYPES: tuple[NautobotObjectType, ...] = (
     ),
     NautobotObjectType(
         name="rack",
+        tenant_filter=True,
         endpoint="/api/dcim/racks/",
         app="dcim",
         display_name="Rack",
@@ -447,6 +486,7 @@ OBJECT_TYPES: tuple[NautobotObjectType, ...] = (
     ),
     NautobotObjectType(
         name="ip_address",
+        tenant_filter=True,
         endpoint="/api/ipam/ip-addresses/",
         app="ipam",
         display_name="IP Address",
@@ -476,9 +516,19 @@ OBJECT_TYPES: tuple[NautobotObjectType, ...] = (
             _rel("parent", "prefix", "parent.id"),
             _rel("tenant", "tenant", "tenant.id"),
         ),
+        # Nautobot assigns an address to interfaces through a many-to-many table
+        # (/api/ipam/ip-address-to-interface/), and serves both sides inline on the
+        # address: 2.4 by default, 3.x only when asked with exclude_m2m=false. Reading
+        # them here costs nothing extra; reading the table would be a second family.
+        list_relationships=(
+            _rel("interface", "interface", "interfaces"),
+            _rel("vm_interface", "vm_interface", "vm_interfaces"),
+        ),
+        read_params=(("exclude_m2m", "false"),),
     ),
     NautobotObjectType(
         name="prefix",
+        tenant_filter=True,
         endpoint="/api/ipam/prefixes/",
         app="ipam",
         display_name="Prefix",
@@ -509,6 +559,7 @@ OBJECT_TYPES: tuple[NautobotObjectType, ...] = (
     ),
     NautobotObjectType(
         name="vlan",
+        tenant_filter=True,
         endpoint="/api/ipam/vlans/",
         app="ipam",
         display_name="VLAN",
@@ -550,6 +601,7 @@ OBJECT_TYPES: tuple[NautobotObjectType, ...] = (
     ),
     NautobotObjectType(
         name="vrf",
+        tenant_filter=True,
         endpoint="/api/ipam/vrfs/",
         app="ipam",
         display_name="VRF",
@@ -625,6 +677,7 @@ OBJECT_TYPES: tuple[NautobotObjectType, ...] = (
     ),
     NautobotObjectType(
         name="virtual_machine",
+        tenant_filter=True,
         endpoint="/api/virtualization/virtual-machines/",
         app="virtualization",
         display_name="Virtual Machine",
@@ -655,6 +708,7 @@ OBJECT_TYPES: tuple[NautobotObjectType, ...] = (
     ),
     NautobotObjectType(
         name="cluster",
+        tenant_filter=True,
         endpoint="/api/virtualization/clusters/",
         app="virtualization",
         display_name="Cluster",
@@ -705,6 +759,7 @@ OBJECT_TYPES: tuple[NautobotObjectType, ...] = (
     ),
     NautobotObjectType(
         name="circuit",
+        tenant_filter=True,
         endpoint="/api/circuits/circuits/",
         app="circuits",
         display_name="Circuit",
@@ -737,6 +792,7 @@ OBJECT_TYPES: tuple[NautobotObjectType, ...] = (
         display_name="Circuit Provider",
         plural="Circuit Providers",
         description="Carriers. Nautobot calls this model Provider.",
+        model="provider",
         columns=("name", "asn", "account"),
         attributes={
             "name": _text("name"),
@@ -764,6 +820,54 @@ BY_ID: Mapping[str, NautobotObjectType] = MappingProxyType(
 ALL_OBJECT_TYPE_IDS: tuple[str, ...] = tuple(sorted(BY_ID))
 DEVICE_TYPE_ID = DEVICE_BINDING.object_type
 LOCATION_TYPE_ID = LOCATION_BINDING.object_type
+TENANT_TYPE_ID = ID_PREFIX + "tenant"
+
+
+#: Nautobot custom-field type -> JSON Schema type. A JSON field keeps its whole value.
+CUSTOM_FIELD_TYPES: Mapping[str, str] = MappingProxyType(
+    {
+        "text": "string",
+        "markdown": "string",
+        "url": "string",
+        "date": "string",
+        "datetime": "string",
+        "select": "string",
+        "integer": "integer",
+        "boolean": "boolean",
+        "multi-select": "array",
+        "json": "object",
+    }
+)
+
+#: The attribute a custom field is stored under: ``custom_field_<key>``, as the NetBox
+#: provider names it, so a flow reads a custom field the same way from either source.
+CUSTOM_FIELD_PREFIX = "custom_field_"
+
+
+def custom_field_attributes(
+    custom_fields: Iterable[Mapping[str, Any]], *, content_type: str
+) -> dict[str, Attr]:
+    """The custom fields in an ``/api/extras/custom-fields/`` listing for ``content_type``.
+
+    Nautobot serves every custom field of an object packed in its ``custom_fields``
+    object, keyed by the field's ``key``; each one becomes an attribute of its own,
+    read from there. The packed ``custom_fields`` attribute stays as it was.
+    """
+    derived: dict[str, Attr] = {}
+    for definition in custom_fields:
+        key = definition.get("key")
+        if not isinstance(key, str) or not key.strip():
+            continue
+        applies_to = definition.get("content_types") or ()
+        if isinstance(applies_to, str) or content_type not in applies_to:
+            continue
+        raw_type = definition.get("type")
+        type_value = raw_type.get("value") if isinstance(raw_type, Mapping) else raw_type
+        key = key.strip()
+        derived[CUSTOM_FIELD_PREFIX + key] = Attr(
+            f"custom_fields.{key}", CUSTOM_FIELD_TYPES.get(str(type_value), "string")
+        )
+    return derived
 
 
 def object_type_specs() -> tuple[ObjectTypeSpec, ...]:
