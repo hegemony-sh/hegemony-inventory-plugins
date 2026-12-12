@@ -12,14 +12,27 @@ name: Integration (Nautobot)
 # script `task test:integration:nautobot` runs locally, and runs the shared provider
 # contract (tests/integration/test_nautobot_contract.py).
 #
-# The pinned versions run on every push to `main`, on pull requests that touch the
-# Nautobot provider, the SDK or the contract, nightly and by hand. The nightly run
+# The pinned versions run on pushes to `main` and pull requests that touch the
+# Nautobot provider, the SDK or the contract (the paths below), nightly and by hand. The nightly run
 # also tries the newest Nautobot release, so a release that breaks the provider shows
 # up before a user meets it; when it passes, update the pinned list.
 
 on:
   push:
     branches: [main]
+    paths:
+      - "packages/inventory_sdk/**"
+      - "plugins/inventory_nautobot/**"
+      - "tests/contract/**"
+      - "tests/integration/nautobot_seed.py"
+      - "tests/integration/test_nautobot_contract.py"
+      - "tests/integration/__init__.py"
+      - "tests/integration/conftest.py"
+      - "tests/inventory_fakes.py"
+      - "scripts/run_nautobot_integration.py"
+      - ".github/workflows/integration-nautobot.yml"
+      - "pyproject.toml"
+      - "uv.lock"
   pull_request:
     branches: [main]
     paths:
@@ -28,6 +41,8 @@ on:
       - "tests/contract/**"
       - "tests/integration/nautobot_seed.py"
       - "tests/integration/test_nautobot_contract.py"
+      - "tests/integration/__init__.py"
+      - "tests/integration/conftest.py"
       - "tests/inventory_fakes.py"
       - "scripts/run_nautobot_integration.py"
       - ".github/workflows/integration-nautobot.yml"
@@ -41,7 +56,7 @@ permissions:
   contents: read
 
 concurrency:
-  # As in integration.yml: a newer commit supersedes a pull request's run; every
+  # As in integration-netbox.yml: a newer commit supersedes a pull request's run; every
   # other run is a result of its own.
   group: >-
     integration-nautobot-${{ github.event_name == 'pull_request'
