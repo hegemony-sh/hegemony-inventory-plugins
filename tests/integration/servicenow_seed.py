@@ -130,6 +130,14 @@ ADAPTERS = (
     ("hgm-edge-rtr-2-ge0", "hgm-edge-rtr-2", "00:00:5e:00:53:02", "198.51.100.1"),
     ("hgm-core-sw-1-mgmt0", "hgm-core-sw-1", "00:00:5e:00:53:03", "2001:db8::2"),
 )
+#: CI relationships, (parent, type, child): ServiceNow's own relationship types, by name.
+CONNECTS_TO = "Connects to::Connected by"
+DEPENDS_ON = "Depends on::Used by"
+RELATIONSHIPS = (
+    ("hgm-edge-rtr-1", CONNECTS_TO, "hgm-core-sw-1"),
+    ("hgm-edge-rtr-2", CONNECTS_TO, "hgm-core-sw-1"),
+    ("hgm-fw-1", DEPENDS_ON, "hgm-core-sw-1"),
+)
 #: (network name, subnet, router, location)
 NETWORKS = (
     ("hgm-net-yurakucho", "192.0.2.0/24", "hgm-edge-rtr-1", "yurakucho"),
@@ -148,6 +156,9 @@ class Seeded:
     adapters: dict[str, str] = field(default_factory=dict)
     addresses: dict[str, str] = field(default_factory=dict)
     networks: dict[str, str] = field(default_factory=dict)
+    relationship_types: dict[str, str] = field(default_factory=dict)
+    #: By (parent, type, child) names.
+    relationships: dict[tuple[str, str, str], str] = field(default_factory=dict)
 
 
 class SeedError(RuntimeError):
@@ -183,18 +194,31 @@ class Table:
             ) from exc
 
     def find(self, table: str, column: str, value: str) -> dict[str, Any] | None:
+        return self.find_where(table, f"{column}={value}")
+
+    def find_where(self, table: str, query: str) -> dict[str, Any] | None:
         rows = self.call(
             "GET",
             table,
             params={
-                "sysparm_query": f"{column}={value}",
+                "sysparm_query": query,
                 "sysparm_exclude_reference_link": "true",
                 "sysparm_limit": 2,
             },
         )["result"]
         if len(rows) > 1:
-            raise SeedError(f"{table}: {column}={value!r} matches more than one record")
+            raise SeedError(f"{table}: {query!r} matches more than one record")
         return rows[0] if rows else None
+
+    def ensure_relationship(self, parent: str, kind: str, child: str) -> str:
+        """The relationship of type ``kind`` from ``parent`` to ``child``, created if missing."""
+        body = {"parent": parent, "type": kind, "child": child}
+        row = self.find_where("cmdb_rel_ci", f"parent={parent}^type={kind}^child={child}")
+        if row is not None:
+            return str(row["sys_id"])
+        if not self.create:
+            raise SeedError(f"cmdb_rel_ci: {body} is missing; run the seed")
+        return str(self.call("POST", "cmdb_rel_ci", json=body)["result"]["sys_id"])
 
     def existing(self, table: str, column: str, value: str) -> str:
         row = self.find(table, column, value)
@@ -281,6 +305,12 @@ def seed(api: httpx.Client, *, create: bool) -> Seeded:
             },
             key="ip_address",
         )
+    for parent, kind, child in RELATIONSHIPS:
+        if kind not in seeded.relationship_types:
+            seeded.relationship_types[kind] = table.existing("cmdb_rel_type", "name", kind)
+        seeded.relationships[parent, kind, child] = table.ensure_relationship(
+            seeded.devices[parent], seeded.relationship_types[kind], seeded.devices[child]
+        )
     for name, subnet, router, site in NETWORKS:
         seeded.networks[name] = table.ensure(
             "cmdb_ci_ip_network",
@@ -308,7 +338,8 @@ def main() -> int:
         seeded = seed(api, create=True)
     print(
         f"{len(seeded.devices)} devices, {len(seeded.adapters)} adapters, "
-        f"{len(seeded.addresses)} addresses and {len(seeded.networks)} networks "
+        f"{len(seeded.addresses)} addresses, {len(seeded.networks)} networks and "
+        f"{len(seeded.relationships)} relationships "
         f"in {len(seeded.locations)} demo locations"
     )
     return 0

@@ -32,7 +32,9 @@ Create a user for Hegemony, or use an integration user, and give it read access:
 - `cmdb_read` to read configuration items (network gear, servers, adapters, addresses,
   networks), models and companies;
 - read access to `cmn_location`, which most roles have (the test user has it through
-  `itil`).
+  `itil`);
+- with `ci_relationships`, read access to `cmdb_rel_ci` and to `cmdb_rel_type`, whose
+  names the edges are named after.
 
 Tick **Web service access only** on the user so it cannot sign in to the UI. Store its
 password, an OAuth access token or a REST API key in a secret backend Hegemony can read.
@@ -59,6 +61,7 @@ secret picker.
 | `inventory_filter` | no | `{}` | Filters per object type; see [Scoping what is read](#scoping-what-is-read) |
 | `public_url` | no | `url` | Browser-accessible instance URL used for source links |
 | `page_size` | no | `100` | Records requested per page (1–1000) |
+| `ci_relationships` | no | `false` | Read CI relationships (`cmdb_rel_ci`) as edges; see [CI relationships](#ci-relationships) |
 | `delta_grace_seconds` | no | `300` | How far before the last marker a delta read starts; see [Delta reads](#delta-reads) |
 | `timeout_seconds` | no | `10` | Longest wait for each step of a request (connecting, each chunk of the answer), not for the whole request: a slow answer that keeps sending can take longer |
 | `max_response_bytes` | no | `67108864` | Largest response body this provider will read |
@@ -117,6 +120,28 @@ is a server or below it. A CI of any other class, such as a desktop computer, gi
 edge; `ci` and `ci_sys_id` still name it. The class is read with the adapter, and which
 family holds it is asked of ServiceNow once per class in each read: at most one small
 request to each of `cmdb_ci_netgear` and `cmdb_ci_server` for a class that is neither.
+
+### CI relationships
+
+With `ci_relationships` set, each CI gets an edge to every CI it is the **parent** of
+in `cmdb_rel_ci`, when the child is in one of the CI families (network gear, servers,
+adapters, IP addresses, IP networks). The edge is named after the relationship type's
+parent side in snake case: `Depends on::Used by` becomes `depends_on`, `Connects
+to::Connected by` becomes `connects_to`. Two types that read the same from the parent
+(`Located in::Houses`, `Located In::Contains Room`) share a name. The child keeps no
+edge back; the platform shows incoming edges. A type named like an attribute edge of
+the family (`location`, `model`) would share that edge's name; ServiceNow ships none.
+These edges are not declared in the families' schemas, because the types are each
+instance's own.
+
+It is off by default because it costs requests and needs the read access above. For
+each page of CIs the provider reads the relationships whose parent is on the page,
+100 parents to a request, paged like any other read (by sys_id), and only those whose
+child is of a CI family's class (`INSTANCEOF`), so application or service relationships
+are not transferred. A full read therefore asks for about one extra request per 100
+CIs, plus one per further page of their relationships. Which family a child's class
+belongs to is asked once per class per read, as for adapters. Enabling it on a provider
+that already syncs changes nothing stored until the next read, which adds the edges.
 
 ### Devices
 
@@ -197,9 +222,16 @@ the platform's scheduled full sync does.
 
 What else a delta read misses until the next full sync:
 
-- An adapter's edge to its CI follows the CI's class. A CI moved to a class in another
-  family (a switch reclassified as a server) keeps the old edge on its adapters until
-  the adapter itself changes.
+- A deleted CI relationship. Saving a relationship does not change either CI's
+  `sys_updated_on`, so with `ci_relationships` a delta read also reads the
+  relationships changed since the marker and reads their parents again; a deleted one
+  leaves nothing to find, and its edge stays until the next full sync (or until the
+  parent is read again for another reason). Each delta read of a CI family makes that
+  one extra read of `cmdb_rel_ci`.
+- An edge to a CI of any class (an adapter's CI, a relationship's child) names the
+  family of the CI's class. A CI moved to a class in another family (a switch
+  reclassified as a server) keeps the old edge on its adapters and parents until they
+  are read again.
 
 **Paging.** Pages are keyed by sys_id: each asks for the records after the last sys_id
 read, so a record created or deleted during a read never hides a live one. A page can
@@ -220,7 +252,7 @@ provider.
 
 ## Not yet
 
-- CI relationships (`cmdb_rel_ci`), VLANs, racks and other CI classes are not offered.
+- VLANs, racks and other CI classes are not offered.
 - No domain separation handling: the provider reads in the user's own domain.
 
 ## Tested releases

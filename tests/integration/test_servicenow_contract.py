@@ -258,6 +258,53 @@ class TestServiceNowProviderContract(InventoryProviderContract):
             assert edge.target_object_type == DEVICES
             assert edge.target_external_id == seeded.devices[owners[adapter.name]]
 
+    async def test_ci_relationships_are_edges_on_the_parent(self, seeded):
+        provider = servicenow_provider(seeded, ci_relationships=True)
+        devices = await provider.list_objects(DEVICES, context=context(provider, "preview"))
+        edges = {
+            (o.name, e.rel, e.target_object_type, e.target_external_id)
+            for o in devices
+            for e in o.relationships
+        }
+        for parent, kind, child in seed.RELATIONSHIPS:
+            rel = kind.split("::")[0].lower().replace(" ", "_")
+            assert (parent, rel, DEVICES, seeded.devices[child]) in edges
+        router = await provider.get_object(
+            DEVICES, seeded.devices["hgm-edge-rtr-1"], context=context(provider, "get_object")
+        )
+        assert ("connects_to", seeded.devices["hgm-core-sw-1"]) in {
+            (e.rel, e.target_external_id) for e in router.relationships
+        }
+        # Off unless asked for.
+        plain = await servicenow_provider(seeded).get_object(
+            DEVICES, seeded.devices["hgm-edge-rtr-1"], context=context(provider, "get_object")
+        )
+        assert "connects_to" not in {e.rel for e in plain.relationships}
+
+    async def test_a_delta_read_returns_a_ci_whose_relationship_changed(self, seeded):
+        """A relationship's save does not touch its parent: the read asks cmdb_rel_ci."""
+        with seed.client() as api:
+            rows = api.get(
+                "cmdb_rel_ci",
+                params={
+                    "sysparm_query": "sys_idIN" + ",".join(seeded.relationships.values()),
+                    "sysparm_fields": "sys_id,sys_updated_on",
+                },
+            ).json()["result"]
+        stamps = {row["sys_id"]: row["sys_updated_on"] for row in rows}
+        (parent, kind, child), newest = max(
+            seeded.relationships.items(), key=lambda item: stamps[item[1]]
+        )
+        provider = servicenow_provider(seeded, ci_relationships=True, delta_grace_seconds=0)
+        delta = await provider.list_objects(
+            DEVICES, context=context(provider, "sync", since=stamps[newest])
+        )
+        [found] = [o for o in delta if o.name == parent]
+        rel = kind.split("::")[0].lower().replace(" ", "_")
+        assert (rel, seeded.devices[child]) in {
+            (e.rel, e.target_external_id) for e in found.relationships
+        }
+
     async def test_pages_read_everything_once(self, seeded):
         """Keyed paging, seven at a time."""
         provider = servicenow_provider(seeded, page_size=7)

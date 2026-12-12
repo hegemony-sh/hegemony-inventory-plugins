@@ -31,6 +31,16 @@ the referenced CI's class (a dot-walk). Which family a class belongs to is asked
 ServiceNow once per class and read: the family's table is queried for one record of that
 class, and ``X-Total-Count`` (counted before ACLs) says whether the table holds it. The
 families' tables hold no class in common, so at most one answers.
+
+**CI relationships** (``cmdb_rel_ci``, with ``ci_relationships`` set). For each page of
+CIs, the relationships whose parent is on the page and whose child is a CI of a family
+this provider serves are read, ``parentIN`` at most :data:`_IN_CHUNK` sys_ids at a time,
+and keyed by sys_id like any other read. Each becomes an edge on the parent, named after
+the type's parent side (``Depends on::Used by`` is ``depends_on``), to the child in the
+family its class is in. A relationship is a record of its own, so saving one does not
+touch either CI's ``sys_updated_on``: a delta read also reads the relationships changed
+since the marker and reads their parents again, those it did not read already. A deleted
+relationship leaves nothing to read; the next full read drops its edge.
 """
 
 from __future__ import annotations
@@ -56,6 +66,7 @@ from hegemony_inventory_sdk import (
     InventoryProvider,
     InventoryProviderError,
     ObjectDescriptor,
+    ObjectRelationship,
     PlatformServices,
     ProjectionBinding,
     ProviderCallContext,
@@ -73,11 +84,13 @@ from .catalogue import (
     ALL_OBJECT_TYPE_IDS,
     BY_ID,
     CI_LINKS,
+    CI_TYPES,
     CLASS,
     DEVICE_TYPE_ID,
     DISPLAY,
     ID_PREFIX,
     OBJECT_TYPES,
+    RELATIONSHIPS,
     UPDATED,
     ServiceNowObjectType,
 )
@@ -93,6 +106,24 @@ _STAMP = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
 _STAMP_FORMAT = "%Y-%m-%d %H:%M:%S"
 #: The widest window a read asks for: the Table API's documented default maximum.
 MAX_WINDOW = 10_000
+#: The most sys_ids one ``IN`` condition carries, so a request line stays a few KB long.
+_IN_CHUNK = 100
+#: A relationship's child is a CI of a family this provider serves.
+_CHILD_IS_A_CI = "^OR".join(f"child.{CLASS}INSTANCEOF{entry.table}" for entry in CI_TYPES)
+
+
+def _rel_name(type_label: Any) -> str | None:
+    """A relationship type's parent side, in snake case: ``Depends on::Used by`` is
+    ``depends_on``. Two types that read the same from the parent share a name."""
+    if not isinstance(type_label, str):
+        return None
+    parent_side = type_label.split("::", 1)[0]
+    name = re.sub(r"[^a-z0-9]+", "_", parent_side.lower()).strip("_")
+    return name or None
+
+
+def _chunks(ids: builtins.list[str]) -> Iterable[builtins.list[str]]:
+    return (ids[start : start + _IN_CHUNK] for start in range(0, len(ids), _IN_CHUNK))
 
 
 def _servicenow_detail(payload: Any) -> str | None:
@@ -494,10 +525,12 @@ class ServiceNowInventoryProvider(InventoryProvider):
         async with self._reader(context.operation) as reader:
             # A preview reads no more than it shows.
             size = min(limit, self.config.page_size) if limit else None
-            pages = self._pages(reader, family, conditions, context.operation, size=size)
+            pages = self._object_pages(
+                reader, family, query, conditions, context.operation, since=context.since, size=size
+            )
             async with aclosing(pages):
-                async for rows in pages:
-                    items.extend(await self._describe_page(reader, family, rows, context.operation))
+                async for page in pages:
+                    items.extend(page)
                     if limit is not None and len(items) >= limit:
                         return items[:limit]
         return items
@@ -515,10 +548,105 @@ class ServiceNowInventoryProvider(InventoryProvider):
         family = self._family(object_type, context.operation)
         conditions = self._conditions(family, query, context.operation, since=context.since)
         async with self._reader(context.operation) as reader:
-            pages = self._pages(reader, family, conditions, context.operation)
+            pages = self._object_pages(
+                reader, family, query, conditions, context.operation, since=context.since
+            )
+            async with aclosing(pages):
+                async for page in pages:
+                    yield page
+
+    async def _object_pages(
+        self,
+        reader: _Reader,
+        family: ServiceNowObjectType,
+        query: Mapping[str, Any] | None,
+        conditions: builtins.list[str],
+        operation: str,
+        *,
+        since: str | None,
+        size: int | None = None,
+    ) -> AsyncGenerator[builtins.list[ObjectDescriptor]]:
+        """Each page of ``family``'s records as descriptors.
+
+        In a delta read with ``ci_relationships``, the CIs whose relationships changed
+        since the marker follow, those the read did not return already, read through the
+        same filters.
+        """
+        changed = await self._changed_parents(reader, family, since, operation)
+        seen: set[str] = set()
+        pages = self._pages(reader, family, conditions, operation, size=size)
+        async with aclosing(pages):
+            async for rows in pages:
+                if changed:
+                    seen.update(row["sys_id"] for row in rows)
+                yield await self._describe_page(reader, family, rows, operation)
+        missing = sorted(changed - seen)
+        if not missing:
+            return
+        scope = self._conditions(family, query, operation)
+        for chunk in _chunks(missing):
+            pages = self._pages(
+                reader, family, [*scope, f"sys_idIN{','.join(chunk)}"], operation, size=size
+            )
             async with aclosing(pages):
                 async for rows in pages:
-                    yield await self._describe_page(reader, family, rows, context.operation)
+                    yield await self._describe_page(reader, family, rows, operation)
+
+    async def _changed_parents(
+        self, reader: _Reader, family: ServiceNowObjectType, since: str | None, operation: str
+    ) -> set[str]:
+        """The CIs of ``family`` that are the parent of a relationship changed since then."""
+        if not (self.config.ci_relationships and family.ci and since and _stamp(since)):
+            return set()
+        conditions = [
+            f"{UPDATED}>={_earlier(since, self.config.delta_grace_seconds)}",
+            f"parent.{CLASS}INSTANCEOF{family.table}",
+            _CHILD_IS_A_CI,
+        ]
+        parents: set[str] = set()
+        pages = self._pages(reader, RELATIONSHIPS, conditions, operation)
+        async with aclosing(pages):
+            async for rows in pages:
+                parents.update(
+                    parent
+                    for row in rows
+                    if isinstance(parent := row.get("parent"), str) and _SYS_ID.match(parent)
+                )
+        return parents
+
+    async def _relationship_edges(
+        self,
+        reader: _Reader,
+        family: ServiceNowObjectType,
+        ids: builtins.list[str],
+        operation: str,
+    ) -> dict[str, tuple[ObjectRelationship, ...]]:
+        """The CI relationship edges of the records ``ids``, by the parent's sys_id."""
+        if not (self.config.ci_relationships and family.ci and ids):
+            return {}
+        edges: dict[str, set[tuple[str, str, str]]] = {}
+        for chunk in _chunks(ids):
+            wanted = set(chunk)
+            conditions = [f"parentIN{','.join(chunk)}", _CHILD_IS_A_CI]
+            pages = self._pages(reader, RELATIONSHIPS, conditions, operation)
+            async with aclosing(pages):
+                async for rows in pages:
+                    for row in rows:
+                        parent, child = row.get("parent"), row.get("child")
+                        rel = _rel_name(row[DISPLAY].get("type"))
+                        if parent not in wanted or not rel:
+                            continue
+                        if not isinstance(child, str) or not _SYS_ID.match(child):
+                            continue
+                        target = await self._family_of_class(
+                            reader, row.get(f"child.{CLASS}"), CI_TYPES, operation
+                        )
+                        if target is not None:
+                            edges.setdefault(str(parent), set()).add((rel, target.id, child))
+        return {
+            parent: tuple(ObjectRelationship(*edge) for edge in sorted(found))
+            for parent, found in edges.items()
+        }
 
     async def get_object(
         self, object_type: str, external_id: str, *, context: ProviderCallContext
@@ -611,13 +739,22 @@ class ServiceNowInventoryProvider(InventoryProvider):
                     reader, row.get(f"{column}.{CLASS}"), targets, operation
                 )
                 row[CI_LINKS] = {found.name: target} if found and target else {}
-        return [self._describe(family, row) for row in rows]
+        edges = await self._relationship_edges(
+            reader, family, [row["sys_id"] for row in rows], operation
+        )
+        return [self._describe(family, row, edges.get(row["sys_id"], ())) for row in rows]
 
     def _describe(
-        self, family: ServiceNowObjectType, record: Mapping[str, Any]
+        self,
+        family: ServiceNowObjectType,
+        record: Mapping[str, Any],
+        edges: tuple[ObjectRelationship, ...] = (),
     ) -> ObjectDescriptor:
-        """One record as a descriptor, with its link into ServiceNow and its marker."""
+        """One record as a descriptor, with its link into ServiceNow, its marker and the
+        ``edges`` its CI relationships make."""
         descriptor = map_record(record, family.mapping, provider_id=self.id)
+        if edges:
+            descriptor = replace(descriptor, relationships=(*descriptor.relationships, *edges))
         public = str(self.config.public_url or self.config.url).rstrip("/")
         # The record's own class has the form that shows all of it.
         table = record.get("sys_class_name")

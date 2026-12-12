@@ -279,6 +279,16 @@ class ServiceNowProviderConfig(BaseModel):
     page_size: int = Field(
         100, ge=1, le=1000, description="Number of records requested per Table API page."
     )
+    ci_relationships: bool = Field(
+        False,
+        description=(
+            "Read CI relationships (cmdb_rel_ci) and give each CI an edge to every CI it "
+            "is the parent of, named after the relationship type's parent side "
+            "(Depends on::Used by becomes depends_on). Off by default: it reads "
+            "cmdb_rel_ci for every page of CIs, and in a delta read also every "
+            "relationship changed since the marker."
+        ),
+    )
     delta_grace_seconds: int = Field(
         300,
         ge=0,

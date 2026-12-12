@@ -52,6 +52,7 @@ from hegemony_inventory_servicenow.config import (
 from hegemony_inventory_servicenow.provider import (
     ServiceNowInventoryProvider,
     _earlier,
+    _rel_name,
     _servicenow_detail,
 )
 from tests.inventory_fakes import FakePlatformServices
@@ -821,6 +822,212 @@ async def test_an_unusable_class_name_is_never_sent(servicenow):
     [obj] = await _provider().list_objects(ADAPTER, context=_ctx())
     assert _ci_edges(obj) == {}
     assert len(servicenow.requests) == 1
+
+
+# -- CI relationships -----------------------------------------------------------------
+
+DEPENDS_ON = (_sid(0xD1), "Depends on::Used by")
+CONNECTS_TO = (_sid(0xD2), "Connects to::Connected by")
+RUNS_ON = (_sid(0xD3), "Runs on::Runs")
+RELATED = {"ci_relationships": True}
+
+
+def _relation(
+    n: int,
+    parent: int,
+    child: int,
+    child_class: str,
+    kind: tuple[str, str],
+    updated: str = "2026-12-01 10:00:00",
+    parent_class: str = "cmdb_ci_ip_router",
+) -> dict[str, Any]:
+    return {
+        "sys_id": _sid(0x5000 + n),
+        "parent": (_sid(parent), f"ci-{parent}"),
+        "parent.sys_class_name": (parent_class, parent_class),
+        "child": (_sid(child), f"ci-{child}"),
+        "child.sys_class_name": (child_class, child_class),
+        "type": kind,
+        "sys_updated_on": updated,
+    }
+
+
+def _related_cmdb(servicenow: MockTable) -> None:
+    """Gear 1 and 2, server 3, an application 4, and relationships among them."""
+    servicenow.tables["cmdb_ci_netgear"] = [
+        _gear(1),
+        _gear(2, sys_class_name=("cmdb_ci_ip_switch", "IP Switch")),
+    ]
+    servicenow.tables["cmdb_ci_server"] = [
+        _gear(3, sys_class_name=("cmdb_ci_linux_server", "Linux Server"))
+    ]
+    servicenow.tables["cmdb_rel_ci"] = [
+        _relation(1, 1, 2, "cmdb_ci_ip_switch", CONNECTS_TO),
+        _relation(2, 1, 3, "cmdb_ci_linux_server", DEPENDS_ON),
+        # An application is in no family: no edge.
+        _relation(3, 1, 4, "cmdb_ci_appl", RUNS_ON),
+        _relation(4, 2, 3, "cmdb_ci_linux_server", DEPENDS_ON),
+        # The server's own relationship: not gear's.
+        _relation(5, 3, 1, "cmdb_ci_ip_router", DEPENDS_ON, parent_class="cmdb_ci_linux_server"),
+    ]
+
+
+def _edges(obj: Any) -> list[tuple[str, str, str]]:
+    static = {"location", "company", "manufacturer", "model", "network_gear", "server"}
+    return [
+        (e.rel, e.target_object_type, e.target_external_id)
+        for e in obj.relationships
+        if e.rel not in static
+    ]
+
+
+def _relationship_queries(servicenow: MockTable) -> list[str]:
+    return [
+        r.url.params["sysparm_query"] for r in servicenow.requests if r.url.path.endswith("rel_ci")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("label", "rel"),
+    [
+        ("Depends on::Used by", "depends_on"),
+        ("In Rack::Rack contains", "in_rack"),
+        ("Exchanges data with::Exchanges data with", "exchanges_data_with"),
+        ("IP Connection::IP Connection", "ip_connection"),
+        ("Located In::Contains Room", "located_in"),
+        ("Custom", "custom"),
+        ("::Used by", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_a_relationship_type_is_named_after_its_parent_side(label, rel):
+    assert _rel_name(label) == rel
+
+
+async def test_ci_relationships_are_not_read_unless_asked_for(servicenow):
+    _related_cmdb(servicenow)
+    found = await _provider().list_objects(GEAR, context=_ctx())
+    assert [_edges(o) for o in found] == [[], []]
+    assert _relationship_queries(servicenow) == []
+
+
+async def test_ci_relationships_become_edges_on_the_parent(servicenow):
+    _related_cmdb(servicenow)
+    found = await _provider(RELATED).list_objects(GEAR, context=_ctx())
+    assert [_edges(o) for o in found] == [
+        [("connects_to", GEAR, _sid(2)), ("depends_on", SERVER, _sid(3))],
+        [("depends_on", SERVER, _sid(3))],
+    ]
+    # Static edges stay.
+    assert {e.rel for e in found[0].relationships} >= {"location", "model"}
+    [query] = _relationship_queries(servicenow)
+    children = "^OR".join(
+        f"child.sys_class_nameINSTANCEOF{t}"
+        for t in (
+            "cmdb_ci_netgear",
+            "cmdb_ci_server",
+            "cmdb_ci_network_adapter",
+            "cmdb_ci_ip_address",
+            "cmdb_ci_ip_network",
+        )
+    )
+    assert query == f"parentIN{_sid(1)},{_sid(2)}^{children}^ORDERBYsys_id"
+
+
+async def test_ci_relationships_are_read_in_chunks_and_pages(servicenow, monkeypatch):
+    monkeypatch.setattr(provider_module, "_IN_CHUNK", 2)
+    servicenow.tables["cmdb_ci_netgear"] = [_gear(n) for n in range(1, 6)]
+    servicenow.tables["cmdb_ci_server"] = []
+    servicenow.tables["cmdb_rel_ci"] = [
+        _relation(n * 10 + k, n, 100 + k, "cmdb_ci_ip_router", CONNECTS_TO)
+        for n in range(1, 6)
+        for k in range(3)
+    ]
+    pages = [
+        page
+        async for page in _provider({**RELATED, "page_size": 4}).iter_object_pages(
+            GEAR, context=_ctx()
+        )
+    ]
+    found = [o for page in pages for o in page]
+    assert [len(_edges(o)) for o in found] == [3] * 5
+    assert {target for o in found for _, _, target in _edges(o)} == {
+        _sid(100 + k) for k in range(3)
+    }
+    parents = [re.findall(r"parentIN([0-9a-f,]+)", q)[0] for q in _relationship_queries(servicenow)]
+    # Page one (1-4) in two chunks of two, page two (5) in one; each read keyed in pages.
+    assert sorted(set(parents)) == sorted({f"{_sid(1)},{_sid(2)}", f"{_sid(3)},{_sid(4)}", _sid(5)})
+    assert any("sys_id>" in q for q in _relationship_queries(servicenow))
+
+
+async def test_get_object_carries_its_ci_relationships(servicenow):
+    _related_cmdb(servicenow)
+    obj = await _provider(RELATED).get_object(SERVER, _sid(3), context=_ctx())
+    assert _edges(obj) == [("depends_on", GEAR, _sid(1))]
+
+
+async def test_a_family_that_is_no_ci_reads_no_relationships(servicenow):
+    _related_cmdb(servicenow)
+    servicenow.tables["cmn_location"] = [{"sys_id": _sid(900), "name": "Amsterdam DC"}]
+    await _provider(RELATED).list_objects(LOCATION, context=_ctx())
+    assert _relationship_queries(servicenow) == []
+
+
+async def test_a_delta_read_reads_again_the_cis_whose_relationships_changed(servicenow):
+    """A relationship saved after the marker does not touch its parent's sys_updated_on."""
+    _related_cmdb(servicenow)
+    old, new = "2026-11-01 10:00:00", "2026-12-01 10:00:00"
+    servicenow.tables["cmdb_ci_netgear"] = [
+        _gear(1, sys_updated_on=old),
+        _gear(2, sys_class_name=("cmdb_ci_ip_switch", "IP Switch"), sys_updated_on=new),
+        _gear(6, name="out-of-scope", sys_updated_on=old),
+        _gear(7, sys_updated_on=old),
+    ]
+    servicenow.tables["cmdb_rel_ci"] = [
+        _relation(1, 1, 2, "cmdb_ci_ip_switch", CONNECTS_TO, updated=new),
+        _relation(2, 1, 3, "cmdb_ci_linux_server", DEPENDS_ON, updated=old),
+        _relation(3, 2, 3, "cmdb_ci_linux_server", DEPENDS_ON, updated=new),
+        _relation(4, 6, 3, "cmdb_ci_linux_server", DEPENDS_ON, updated=new),
+        # A server's changed relationship is not gear's to read again.
+        _relation(
+            5,
+            3,
+            7,
+            "cmdb_ci_ip_router",
+            DEPENDS_ON,
+            updated=new,
+            parent_class="cmdb_ci_linux_server",
+        ),
+    ]
+    provider = _provider(
+        {
+            **RELATED,
+            "delta_grace_seconds": 0,
+            "inventory_filter": {
+                "queries": {GEAR: [{"field": "name", "lookup": "starts_with", "value": "edge-"}]}
+            },
+        }
+    )
+    found = await provider.list_objects(GEAR, context=_ctx(since=new))
+    assert [(o.name, _edges(o)) for o in found] == [
+        ("edge-2", [("depends_on", SERVER, _sid(3))]),
+        # Unchanged itself, read again for its new relationship, with all of them.
+        ("edge-1", [("connects_to", GEAR, _sid(2)), ("depends_on", SERVER, _sid(3))]),
+    ]
+    queries = _relationship_queries(servicenow)
+    assert queries[0] == (
+        f"sys_updated_on>={new}^parent.sys_class_nameINSTANCEOFcmdb_ci_netgear^"
+        + queries[0].split("^", 2)[2]
+    )
+    reread = [q for q in servicenow.queries() if "sys_idIN" in q and "parentIN" not in q]
+    assert reread == [f"nameSTARTSWITHedge-^sys_idIN{_sid(1)},{_sid(6)}^ORDERBYsys_id"]
+
+
+async def test_a_full_read_does_not_look_for_changed_relationships(servicenow):
+    _related_cmdb(servicenow)
+    await _provider(RELATED).list_objects(GEAR, context=_ctx(since="not a stamp"))
+    assert all(q.startswith("parentIN") for q in _relationship_queries(servicenow))
 
 
 def test_an_unknown_family_is_refused():
