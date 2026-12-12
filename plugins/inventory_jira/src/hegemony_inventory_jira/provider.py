@@ -28,17 +28,23 @@ first referenced object of a multi-valued reference makes an edge.
 **Delta reads.** Every object carries ``updated``, an ISO 8601 time with its zone. Its
 UTC spelling to the millisecond is the object's marker, and a delta read adds
 ``Updated >= "<marker less delta_grace_seconds>"``, always with ``Z``: AQL reads a time
-without a zone in a zone the provider cannot see (see :func:`_since`).
+without a zone in a zone the provider cannot see (see :func:`_since`). Pages are keyed
+by id, so an object on an early page that changes during a long read is not read again;
+a later page may still hold an object stamped after that change. No marker of a paged
+read is therefore later than the moment the read began, by Jira's own clock (see
+:func:`_started`), and without a readable clock no marker is set at all.
 """
 
 from __future__ import annotations
 
 import base64
 import builtins
+import math
 from collections.abc import AsyncGenerator, AsyncIterator, Iterable, Mapping
 from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
 from time import monotonic
 from typing import Any
 from urllib.parse import quote, urlencode
@@ -153,6 +159,28 @@ def _spell(stamp: datetime) -> str:
     """
     naive = stamp.astimezone(UTC).replace(tzinfo=None)
     return naive.isoformat(timespec="milliseconds") + "Z"
+
+
+def _started(headers: Mapping[str, str], elapsed: float) -> str | None:
+    """When a request reached Jira, at the latest, as a marker; ``None`` without a
+    readable ``Date`` header.
+
+    ``Date`` is Jira's clock when it answered. The request reached it no more than
+    ``elapsed`` seconds earlier, and ``Date`` drops the fraction of its second: so the
+    request reached it no later than ``Date`` less ``elapsed`` rounded up, less one more
+    second. Any skew between that clock and the one stamping ``updated`` is far inside
+    ``delta_grace_seconds``, which the next read subtracts again.
+    """
+    value = headers.get("date")
+    if not value:
+        return None
+    try:
+        moment = parsedate_to_datetime(value)
+    except (TypeError, ValueError, IndexError):
+        return None
+    if moment.tzinfo is None:
+        return None
+    return _spell(moment - timedelta(seconds=math.ceil(max(elapsed, 0.0)) + 1))
 
 
 def _since(marker: str, grace_seconds: int) -> str | None:
@@ -606,7 +634,7 @@ class JiraInventoryProvider(InventoryProvider):
         return _Family(mapping=mapping, schema_key=schema_key, type_id=type_id)
 
     async def _resolve(
-        self, reader: _Reader, object_type: str, context: ProviderCallContext
+        self, catalogue: _Catalogue, object_type: str, context: ProviderCallContext
     ) -> _Family:
         """A family the platform passed no stored mapping for, found from its id.
 
@@ -617,7 +645,6 @@ class JiraInventoryProvider(InventoryProvider):
         operation = context.operation
         if FAMILY_ID.match(object_type):
             _, schema_part, _ = object_type.split(".", 2)
-            catalogue = _Catalogue(self, reader, operation)
             schema = next(
                 (s for s in await catalogue.schemas() if slug(s["key"]) == schema_part), None
             )
@@ -731,6 +758,7 @@ class JiraInventoryProvider(InventoryProvider):
         operation: str,
         *,
         size: int | None = None,
+        clock: dict[str, str] | None = None,
     ) -> AsyncGenerator[builtins.list[dict[str, Any]]]:
         """Each page of records, by object id, until Assets says it sent the last one.
 
@@ -741,7 +769,8 @@ class JiraInventoryProvider(InventoryProvider):
         read would turn into a gap, fails the read instead.
 
         ``max_provider_pages`` raises rather than returning a short answer that looks
-        complete.
+        complete. ``clock`` gets ``started``: when the first page's request reached Jira,
+        if its answer says (see :func:`_started`).
         """
         size = size or self.config.page_size
         page_limit = self._services.limits.max_provider_pages
@@ -758,7 +787,12 @@ class JiraInventoryProvider(InventoryProvider):
                     safe_details={"page": pages},
                 )
             keyed = base if after is None else f"{base} AND objectId > {after}"
+            sent = monotonic()
             response = await reader.aql(keyed + _ORDER, 0, size, operation)
+            if clock is not None and after is None:
+                started = _started(response.headers, monotonic() - sent)
+                if started is not None:
+                    clock["started"] = started
             items = self._objects(response.data, operation, pages)
             fresh = []
             for item in items:
@@ -809,16 +843,21 @@ class JiraInventoryProvider(InventoryProvider):
             )
         items: builtins.list[ObjectDescriptor] = []
         async with self._reader(context.operation) as reader:
-            family = family or await self._resolve(reader, object_type, context)
+            catalogue = _Catalogue(self, reader, context.operation)
+            family = family or await self._resolve(catalogue, object_type, context)
             attributes = await self._type_attributes(reader, family.type_id, context.operation)
             aql = self._aql(family, attributes, query, context.operation, since=context.since)
-            catalogue = _Catalogue(self, reader, context.operation)
             # A preview reads no more than it shows.
             size = min(limit, self.config.page_size) if limit else None
-            pages = self._pages(reader, aql, attributes, context.operation, size=size)
+            clock: dict[str, str] = {}
+            pages = self._pages(reader, aql, attributes, context.operation, size=size, clock=clock)
             async with aclosing(pages):
                 async for records in pages:
-                    items.extend(await self._descriptors(catalogue, family, attributes, records))
+                    items.extend(
+                        await self._descriptors(
+                            catalogue, family, attributes, records, cap=clock.get("started", "")
+                        )
+                    )
                     if limit is not None and len(items) >= limit:
                         return items[:limit]
         return items
@@ -835,14 +874,17 @@ class JiraInventoryProvider(InventoryProvider):
             yield await super().list_objects(object_type, query, context=context)
             return
         async with self._reader(context.operation) as reader:
-            family = family or await self._resolve(reader, object_type, context)
+            catalogue = _Catalogue(self, reader, context.operation)
+            family = family or await self._resolve(catalogue, object_type, context)
             attributes = await self._type_attributes(reader, family.type_id, context.operation)
             aql = self._aql(family, attributes, query, context.operation, since=context.since)
-            catalogue = _Catalogue(self, reader, context.operation)
-            pages = self._pages(reader, aql, attributes, context.operation)
+            clock: dict[str, str] = {}
+            pages = self._pages(reader, aql, attributes, context.operation, clock=clock)
             async with aclosing(pages):
                 async for records in pages:
-                    yield await self._descriptors(catalogue, family, attributes, records)
+                    yield await self._descriptors(
+                        catalogue, family, attributes, records, cap=clock.get("started", "")
+                    )
 
     async def get_object(
         self, object_type: str, external_id: str, *, context: ProviderCallContext
@@ -860,7 +902,8 @@ class JiraInventoryProvider(InventoryProvider):
         if number is None:
             raise self._not_found(object_type, identifier, context.operation)
         async with self._reader(context.operation) as reader:
-            family = family or await self._resolve(reader, object_type, context)
+            catalogue = _Catalogue(self, reader, context.operation)
+            family = family or await self._resolve(catalogue, object_type, context)
             attributes = await self._type_attributes(reader, family.type_id, context.operation)
             aql = self._aql(family, attributes, None, context.operation, object_id=number)
             response = await reader.aql(aql, 0, 1, context.operation)
@@ -869,7 +912,6 @@ class JiraInventoryProvider(InventoryProvider):
             if match is None:
                 raise self._not_found(object_type, identifier, context.operation)
             record = self._record(match, attributes, context.operation)
-            catalogue = _Catalogue(self, reader, context.operation)
             [descriptor] = await self._descriptors(catalogue, family, attributes, [record])
         return descriptor
 
@@ -888,6 +930,8 @@ class JiraInventoryProvider(InventoryProvider):
         family: _Family,
         attributes: Iterable[_Attribute],
         records: Iterable[Mapping[str, Any]],
+        *,
+        cap: str | None = None,
     ) -> builtins.list[ObjectDescriptor]:
         """A page of records as descriptors, each edge naming its target's own family.
 
@@ -896,6 +940,10 @@ class JiraInventoryProvider(InventoryProvider):
         is in a family of its own; Assets says which type the referenced object has, so
         such an edge names that type's family. A type no configured lookup can name
         (its schema is not visible) keeps the attribute's family.
+
+        ``cap`` is set on a paged read: no marker is later than it, and an empty one
+        means no marker at all (see the module docstring). A single object's read has
+        no earlier page to miss, so it passes none.
         """
         records = builtins.list(records)
         declared = {a.key: a.ref_type_id for a in attributes if a.kind == "ref"}
@@ -908,13 +956,15 @@ class JiraInventoryProvider(InventoryProvider):
                 asked.add(type_id)
                 if found := await catalogue.family_of(type_id, schema_id):
                     families[type_id] = found
-        return [self._describe(family, record, families) for record in records]
+        return [self._describe(family, record, families, cap=cap) for record in records]
 
     def _describe(
         self,
         family: _Family,
         record: Mapping[str, Any],
         families: Mapping[str, str] | None = None,
+        *,
+        cap: str | None = None,
     ) -> ObjectDescriptor:
         """One record as a descriptor, with its link into Jira's Assets UI and marker."""
         descriptor = map_record(record, family.mapping, provider_id=self.id)
@@ -929,9 +979,12 @@ class JiraInventoryProvider(InventoryProvider):
             )
             descriptor = replace(descriptor, relationships=edges)
         stamp = _stamp(record.get("updated"))
-        if stamp is not None:
+        marker = _spell(stamp) if stamp is not None else None
+        if marker is not None and cap is not None and marker > cap:
+            marker = cap or None
+        if marker is not None:
             descriptor = replace(
-                descriptor, source_version={**descriptor.source_version, "marker": _spell(stamp)}
+                descriptor, source_version={**descriptor.source_version, "marker": marker}
             )
         if not descriptor.external_id:
             return descriptor

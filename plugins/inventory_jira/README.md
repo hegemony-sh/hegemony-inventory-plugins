@@ -231,6 +231,16 @@ for the objects after the last id already read, so an object created or deleted 
 read never hides a live one. If Assets ever sends objects out of id order, the read
 fails rather than leave a gap.
 
+**Long reads.** An object on an early page that changes while later pages are read is
+not read again, but a later page may hold an object saved after that change. Its marker
+would carry the next delta read past the change. So no marker of a paged read is later
+than the moment the read began, by Jira's own clock: the `Date` header of the first
+page's answer, less the time the request took rounded up, less one second. The next
+read then starts `delta_grace_seconds` before that. Objects saved after the read began
+are read again next time, which costs at most one read's worth of changes. An answer
+without a readable `Date` header gives no object a marker, so the next read is a full
+one. Reading one object by id has no earlier page to miss, and keeps its own marker.
+
 ## Linking back to Jira
 
 Every object carries `descriptive.provider_url`, for example

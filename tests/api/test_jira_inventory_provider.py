@@ -22,7 +22,7 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
-from hegemony_inventory_jira import _http, build_jira_provider
+from hegemony_inventory_jira import _http, build_jira_provider, provider as provider_module
 from hegemony_inventory_jira.bindings import plan_bindings
 from hegemony_inventory_jira.config import JiraProviderConfig, aql_quote, check_aql_clause
 from hegemony_inventory_jira.naming import assign_keys, family_id, slug
@@ -187,6 +187,9 @@ class MockAssets:
         self.sort = True
         #: Called with each AQL query before it is answered, to change data mid-read.
         self.on_query: Any = None
+        #: The Date header of AQL answers: Jira's clock, which caps a paged read's
+        #: markers. Later than every object here unless a test moves it; None sends none.
+        self.date: str | None = "Wed, 30 Dec 2026 12:00:00 GMT"
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -253,7 +256,8 @@ class MockAssets:
             for flag in ("isLast", "hasMoreResults"):
                 if flag in body:
                     body[flag] = str(body[flag]).lower()
-        return httpx.Response(200, json=body)
+        headers = {"Date": self.date} if self.date is not None else {}
+        return httpx.Response(200, json=body, headers=headers)
 
     def aql_requests(self) -> list[httpx.Request]:
         return [r for r in self.requests if r.url.path.endswith("/object/aql")]
@@ -1361,6 +1365,62 @@ async def test_a_delta_read_starts_a_grace_window_before_the_marker(assets):
     assert [d.source_version["marker"] for d in exact] == [since]
 
 
+async def test_no_marker_of_a_paged_read_is_later_than_the_reads_start(assets, monkeypatch):
+    """Object 1 is read on page 1; had it changed while page 2 was read, object 2's own
+    later marker would carry the next delta past that change. Capped at the start, it
+    cannot: 19:40:00 by Jira's clock, less the 30 s the request may have taken, less 1 s.
+    """
+    ticks = iter(range(0, 3000, 30))
+    monkeypatch.setattr(provider_module, "monotonic", lambda: next(ticks))
+    mapping = await _mapping()
+    assets.cap = 1
+    assets.date = "Fri, 11 Dec 2026 19:40:00 GMT"
+    assets.objects["15"] = [
+        _device(1, updated="2026-12-11T19:30:00.000Z"),
+        _device(2, updated="2026-12-11T19:45:00.000Z"),
+    ]
+    found = await _provider().list_objects(
+        "jira.hnet.network_device", context=_ctx(object_mapping=mapping)
+    )
+    assert {d.external_id: d.source_version["marker"] for d in found} == {
+        "1": "2026-12-11T19:30:00.000Z",
+        "2": "2026-12-11T19:39:29.000Z",
+    }
+    pages = [
+        page
+        async for page in _provider().iter_object_pages(
+            "jira.hnet.network_device", context=_ctx(object_mapping=mapping)
+        )
+    ]
+    assert [d.source_version["marker"] for page in pages for d in page] == [
+        "2026-12-11T19:30:00.000Z",
+        "2026-12-11T19:39:29.000Z",
+    ]
+
+
+@pytest.mark.parametrize("date", [None, "", "not a date", "Fri, 11 Dec 2026 19:40:00"], ids=repr)
+async def test_without_a_readable_clock_a_paged_read_sets_no_marker(assets, date):
+    """Without Jira's time, no marker is safe: the read is full again next time."""
+    mapping = await _mapping()
+    assets.date = date
+    assets.objects["15"] = [_device(1, updated="2026-12-11T19:30:00.000Z")]
+    [device] = await _provider().list_objects(
+        "jira.hnet.network_device", context=_ctx(object_mapping=mapping)
+    )
+    assert "marker" not in device.source_version
+
+
+async def test_one_objects_read_keeps_its_own_marker(assets):
+    """A single read has no earlier page to miss, so its marker is not capped."""
+    mapping = await _mapping()
+    assets.date = "Fri, 11 Dec 2026 19:40:00 GMT"
+    assets.objects["15"] = [_device(1, updated="2026-12-11T19:45:00.000Z")]
+    device = await _provider().get_object(
+        "jira.hnet.network_device", "1", context=_ctx(object_mapping=mapping)
+    )
+    assert device.source_version["marker"] == "2026-12-11T19:45:00.000Z"
+
+
 async def test_a_delta_read_keeps_the_filter_and_the_time_on_every_page(assets):
     mapping = await _mapping()
     assets.objects["15"] = [_device(i, updated="2026-12-11T19:40:00.000Z") for i in range(1, 4)]
@@ -1518,3 +1578,15 @@ async def test_child_types_are_looked_up_once_per_read(assets, child_types):
     ]
     assert len(pages) == 3
     assert len([r for r in assets.requests if "objecttypes/flat" in r.url.path]) == 1
+
+
+async def test_a_read_found_by_family_id_looks_up_the_schema_once(assets, child_types):
+    """Without a stored mapping the family is found from its id; the lookups that took
+    serve the child-type edges too, rather than being made again.
+    """
+    assets.objects["15"] = [_device(1, attributes=[_location_ref("7", "18")])]
+    assets.requests.clear()
+    [device] = await _provider().list_objects("jira.hnet.network_device", context=_ctx())
+    assert [r.target_object_type for r in device.relationships] == ["jira.hnet.data_center"]
+    reads = [str(r.url) for r in assets.requests if "/objectschema/" in r.url.path]
+    assert len(reads) == len(set(reads))
