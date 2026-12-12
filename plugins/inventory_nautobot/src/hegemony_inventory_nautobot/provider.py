@@ -50,7 +50,7 @@ from .catalogue import (
     NautobotObjectType,
     custom_field_attributes,
 )
-from .config import NautobotProviderConfig
+from .config import APP_ID_PREFIX, NautobotProviderConfig
 from .filters import LOOKUP_SUFFIX, intersect_queries
 
 #: Seconds allowed for Nautobot to generate its OpenAPI document, at the least.
@@ -515,8 +515,12 @@ class NautobotInventoryProvider(InventoryProvider):
             )
             for entry in OBJECT_TYPES
         )
+        apps: builtins.list[NautobotObjectType] | None = []
         if self.config.discover_app_models and _installed_apps(status):
-            families += tuple(await self._app_families(context.operation, warnings))
+            apps = await self._app_families(context.operation, warnings)
+        if apps is not None:
+            families += tuple(apps)
+            warnings.extend(self._unserved_app_keys({entry.id for entry in apps}))
         return DiscoveryResult(
             source_version=version,
             object_types=tuple(entry.spec for entry in families),
@@ -527,12 +531,13 @@ class NautobotInventoryProvider(InventoryProvider):
 
     async def _app_families(
         self, operation: str, warnings: builtins.list[str]
-    ) -> builtins.list[NautobotObjectType]:
+    ) -> builtins.list[NautobotObjectType] | None:
         """The families of installed apps, from Nautobot's OpenAPI document.
 
         Generating the document takes Nautobot several seconds, so the read gets a
         timeout of its own. A failure costs the app families, not the discovery: the
-        built-in families do not depend on it, and the warning says what was lost.
+        built-in families do not depend on it, and the warning says what was lost. It then
+        returns None, not an empty list: which app families exist is unknown.
         """
         client = self._http.client()
         client.timeout = httpx.Timeout(max(self.config.timeout_seconds, _SCHEMA_TIMEOUT))
@@ -546,10 +551,36 @@ class NautobotInventoryProvider(InventoryProvider):
                 "App models were not discovered: Nautobot's OpenAPI document "
                 f"(/api/swagger.json) could not be read: {exc.envelope.message}"
             )
-            return []
+            return None
         families, problems = app_families(document)
         warnings.extend(problems)
         return families
+
+    def _unserved_app_keys(self, served: set[str]) -> builtins.list[str]:
+        """Warnings for filter keys that name an app family this instance does not serve.
+
+        Config validation accepts any key shaped like an app family's id, because those
+        families exist only after discovery. A misspelled one would scope nothing: in
+        ``queries`` the real family is then read unfiltered, in the exemptions it is not
+        read at all. Neither can be refused at read time, so discovery, which runs when
+        the object-type editor loads and before every sync, says so.
+        """
+        scope = self.config.inventory_filter
+        named = (
+            ("inventory_filter.queries", scope.queries),
+            ("inventory_filter.tenant_scope_exemptions", scope.tenant_scope_exemptions),
+        )
+        return [
+            f"{setting} names {key}, which this Nautobot does not serve; "
+            + (
+                "its rules apply to nothing"
+                if setting.endswith("queries")
+                else "it exempts nothing"
+            )
+            for setting, keys in named
+            for key in sorted(keys)
+            if key.startswith(APP_ID_PREFIX) and key not in served
+        ]
 
     async def _custom_fields(
         self, operation: str, warnings: builtins.list[str]

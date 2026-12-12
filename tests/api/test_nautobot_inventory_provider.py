@@ -926,3 +926,44 @@ def test_rules_and_exemptions_may_name_app_families():
                 "inventory_filter": {"tenant_scope_exemptions": ["nautobot.app.floor-plan"]},
             }
         )
+
+
+async def test_discovery_warns_about_filter_keys_naming_no_served_app_family(nautobot):
+    """A misspelled app family id passes validation; discovery says it applies to nothing."""
+    _app_routes(nautobot)
+    typo = "nautobot.app.floor_plan.floor_plans"
+    rule = {"field": "status", "value": "active"}
+    config = {
+        "discover_app_models": True,
+        "inventory_filter": {
+            "queries": {APP_ID: [rule], typo: [rule]},
+            "tenant_scope_exemptions": [APP_ID, typo],
+        },
+    }
+    discovery = await _provider(config).discover(context=_ctx("discover"))
+    unserved = [warning for warning in discovery.warnings if "does not serve" in warning]
+    assert unserved == [
+        f"inventory_filter.queries names {typo}, which this Nautobot does not serve; "
+        "its rules apply to nothing",
+        f"inventory_filter.tenant_scope_exemptions names {typo}, which this Nautobot "
+        "does not serve; it exempts nothing",
+    ]
+
+
+async def test_app_filter_keys_are_flagged_when_app_models_are_off(nautobot):
+    _app_routes(nautobot)
+    rule = {"field": "status", "value": "active"}
+    config = {"inventory_filter": {"queries": {APP_ID: [rule]}}}
+    discovery = await _provider(config).discover(context=_ctx("discover"))
+    assert any(APP_ID in warning and "does not serve" in warning for warning in discovery.warnings)
+
+
+async def test_app_filter_keys_are_not_flagged_when_the_schema_could_not_be_read(nautobot):
+    """Which app families exist is unknown then; the read failure is the warning."""
+    _app_routes(nautobot)
+    nautobot.routes["/api/swagger.json"] = lambda request: httpx.Response(500, text="boom")
+    rule = {"field": "status", "value": "active"}
+    config = {"discover_app_models": True, "inventory_filter": {"queries": {APP_ID: [rule]}}}
+    discovery = await _provider(config).discover(context=_ctx("discover"))
+    assert not any("does not serve" in warning for warning in discovery.warnings)
+    assert any("swagger.json" in warning for warning in discovery.warnings)

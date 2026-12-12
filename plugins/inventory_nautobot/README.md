@@ -221,7 +221,10 @@ built-in families. The schema does not say which model a related object is, so a
 families have no edges. A family whose endpoint filters on `last_updated` is read by
 delta; one that filters on `tenant` is scoped by `inventory_filter.tenant`, and any
 other is left out under a tenant unless listed in `tenant_scope_exemptions`.
-`inventory_filter` rules may name app families by their id.
+`inventory_filter` rules and `tenant_scope_exemptions` may name app families by their
+id. Such ids are checked only for their shape when the config is saved, since app
+families exist only after discovery. Discovery warns about each one this Nautobot does
+not serve: a misspelled id in `queries` would leave the real family unfiltered.
 
 Reads go only to the app list endpoint discovery recorded; a stored mapping naming any
 other path is refused. Turning `discover_app_models` off stops the reads of app
