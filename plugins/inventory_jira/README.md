@@ -238,8 +238,9 @@ than the moment the read began, by Jira's own clock: the `Date` header of the fi
 page's answer, less the time the request took rounded up, less one second. The next
 read then starts `delta_grace_seconds` before that. Objects saved after the read began
 are read again next time, which costs at most one read's worth of changes. An answer
-without a readable `Date` header gives no object a marker, so the next read is a full
-one. Reading one object by id has no earlier page to miss, and keeps its own marker.
+without a readable `Date` header gives no object a marker. The platform then keeps the
+marker it saved before, so the next read starts where this one did (a full read if there
+was none). Reading one object by id has no earlier page to miss, and keeps its own marker.
 
 ## Linking back to Jira
 

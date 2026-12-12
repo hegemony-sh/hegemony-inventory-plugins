@@ -1400,7 +1400,7 @@ async def test_no_marker_of_a_paged_read_is_later_than_the_reads_start(assets, m
 
 @pytest.mark.parametrize("date", [None, "", "not a date", "Fri, 11 Dec 2026 19:40:00"], ids=repr)
 async def test_without_a_readable_clock_a_paged_read_sets_no_marker(assets, date):
-    """Without Jira's time, no marker is safe: the read is full again next time."""
+    """Without Jira's time no marker is safe; the platform keeps the one it saved before."""
     mapping = await _mapping()
     assets.date = date
     assets.objects["15"] = [_device(1, updated="2026-12-11T19:30:00.000Z")]
