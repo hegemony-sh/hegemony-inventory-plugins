@@ -16,8 +16,9 @@ rest of Jira, so the provider never talks to any host but the configured site.
 
 **Reads.** Objects are searched with AQL (Assets Query Language), always as
 ``objectTypeId = <type> AND (<configured filter>)``, ordered by key, which follows the
-object id. Pages are taken by offset until Assets says the last one was read; an object
-created during a read lands on the last page, and one read twice is kept once.
+object id. Pages are keyed by object id (``objectId > <last id seen>``) until Assets
+says the last one was read, so an object deleted during a read never hides a later one;
+an object created during a read lands on the last page, and one read twice is kept once.
 
 **Records.** An object's attributes are keyed by name (see :mod:`.naming`). A reference
 attribute stores the referenced object's label and makes an edge to its id, in the
