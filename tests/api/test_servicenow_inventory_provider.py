@@ -1,0 +1,676 @@
+# SPDX-FileCopyrightText: 2026 Rexonix s.r.o.
+# SPDX-FileContributor: Jakub Trávník <jakub.travnik@gmail.com>
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""ServiceNow inventory provider: credentials, queries, paging, mapping and config.
+
+The HTTP hardening (caps, retries, origin pinning) is tested once for every provider
+in ``test_http_sources.py``; this module covers what is ServiceNow's own. ``MockTable``
+answers encoded queries the way the Table API does, for the operators the provider
+sends.
+"""
+
+from __future__ import annotations
+
+import base64
+import re
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
+
+import httpx
+import pytest
+from pydantic import ValidationError
+
+from hegemony_inventory_sdk import (
+    Capability,
+    InventoryLimits,
+    InventoryProviderError,
+    ProviderCallContext,
+    ProviderErrorCode,
+    ResourceType,
+    validate_object_type_id,
+)
+from hegemony_inventory_servicenow import _http, build_servicenow_provider
+from hegemony_inventory_servicenow.bindings import bindings_for
+from hegemony_inventory_servicenow.catalogue import (
+    ALL_OBJECT_TYPE_IDS,
+    BY_ID,
+    DISPLAY,
+    ID_PREFIX,
+    object_type_specs,
+)
+from hegemony_inventory_servicenow.config import (
+    ServiceNowFilterRule,
+    ServiceNowProviderConfig,
+)
+from hegemony_inventory_servicenow.provider import (
+    ServiceNowInventoryProvider,
+    _earlier,
+    _servicenow_detail,
+)
+from tests.inventory_fakes import FakePlatformServices
+
+URL = "https://example.service-now.com"
+SECRET_REF = "{{ secret('vault://inventory/servicenow/password') }}"
+USERNAME = "inventory"
+PASSWORD = "servicenow-password-0123456789"
+BASIC = "Basic " + base64.b64encode(f"{USERNAME}:{PASSWORD}".encode()).decode()
+GEAR = f"{ID_PREFIX}network_gear"
+LOCATION = f"{ID_PREFIX}location"
+
+
+def _sid(n: int) -> str:
+    return f"{n:032x}"
+
+
+def _provider(
+    config: dict[str, Any] | None = None, *, max_pages: int = 100, secret: str = PASSWORD
+) -> ServiceNowInventoryProvider:
+    return ServiceNowInventoryProvider(
+        provider_id="servicenow:primary",
+        config={"url": URL, "username": USERNAME, "secret_ref": SECRET_REF, **(config or {})},
+        services=FakePlatformServices(
+            token=secret,
+            provider_id="servicenow:primary",
+            provider_type="servicenow",
+            limits=InventoryLimits(
+                max_provider_pages=max_pages, max_run_targets=1000, max_preview_devices=500
+            ),
+        ),
+    )
+
+
+def _ctx(operation: str = "op", **extra: Any) -> ProviderCallContext:
+    return ProviderCallContext(provider_id="servicenow:primary", operation=operation, **extra)
+
+
+def _gear(n: int, **overrides: Any) -> dict[str, Any]:
+    """A network gear row: each column as (value, label), or one string for both."""
+    row: dict[str, Any] = {
+        "sys_id": _sid(n),
+        "name": f"edge-{n}",
+        "sys_class_name": ("cmdb_ci_ip_router", "IP Router"),
+        "install_status": ("1", "Installed"),
+        "operational_status": ("1", "Operational"),
+        "location": (_sid(900), "Amsterdam DC"),
+        "company": ("", ""),
+        "manufacturer": (_sid(800), "Example Networks"),
+        "model_id": (_sid(700), "Router 1000"),
+        "ip_address": f"192.0.2.{n % 250}",
+        "fqdn": "",
+        "serial_number": f"SN-{n}",
+        "asset_tag": "",
+        "sys_updated_on": ("2026-12-01 10:00:00", "2026-12-01 02:00:00"),
+    }
+    row.update(overrides)
+    return row
+
+
+_CONDITION = re.compile(r"^([a-z_]+)(>=|=|>|STARTSWITH|ENDSWITH|LIKE|IN)(.*)$")
+
+
+def _matches(row: dict[str, Any], condition: str) -> bool:
+    found = _CONDITION.match(condition)
+    assert found, f"the mock does not read {condition!r}"
+    column, operator, wanted = found.groups()
+    value = row.get(column, "")
+    value = value[0] if isinstance(value, tuple) else value
+    value = str(value)
+    if operator == "=":
+        return value.casefold() == wanted.casefold()
+    if operator == ">":
+        return value > wanted
+    if operator == ">=":
+        return value >= wanted
+    if operator == "STARTSWITH":
+        return value.casefold().startswith(wanted.casefold())
+    if operator == "ENDSWITH":
+        return value.casefold().endswith(wanted.casefold())
+    if operator == "LIKE":
+        return wanted.casefold() in value.casefold()
+    return value in wanted.split(",")
+
+
+class MockTable:
+    """A mock Table API: checks credentials and answers encoded queries from ``tables``."""
+
+    def __init__(self) -> None:
+        self.requests: list[httpx.Request] = []
+        self.tables: dict[str, list[dict[str, Any]]] = {}
+        #: sys_ids the user's ACLs hide: counted in X-Total-Count, never returned.
+        self.hidden: set[str] = set()
+        self.expected_auth: tuple[str, str] = ("Authorization", BASIC)
+        self.send_total = True
+        self.sort = True
+        #: Called with each query before it is answered, to change data mid-read.
+        self.on_query: Any = None
+        self.override: Any = None
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        header, value = self.expected_auth
+        if request.headers.get(header) != value:
+            return httpx.Response(
+                401,
+                json={
+                    "error": {
+                        "message": "User Not Authenticated",
+                        "detail": f"Required to provide Auth information {request.headers}",
+                    },
+                    "status": "failure",
+                },
+            )
+        if self.override is not None:
+            return self.override(request)
+        table = request.url.path.removeprefix("/api/now/table/")
+        if table not in self.tables:
+            return httpx.Response(
+                400, json={"error": {"message": f"Invalid table {table}"}, "status": "failure"}
+            )
+        params = request.url.params
+        query = params.get("sysparm_query", "")
+        if self.on_query is not None:
+            self.on_query(query)
+        conditions = [c for c in query.split("^") if c and not c.startswith("ORDERBY")]
+        rows = [r for r in self.tables[table] if all(_matches(r, c) for c in conditions)]
+        if self.sort:
+            rows.sort(key=lambda r: r["sys_id"])
+        offset = int(params.get("sysparm_offset", "0"))
+        limit = int(params.get("sysparm_limit", "10000"))
+        window = [r for r in rows[offset : offset + limit] if r["sys_id"] not in self.hidden]
+        fields = params.get("sysparm_fields", "").split(",")
+        result = []
+        for row in window:
+            shaped = {}
+            for column in fields:
+                cell = row.get(column, "")
+                cell_value, label = cell if isinstance(cell, tuple) else (cell, cell)
+                shaped[column] = {"value": cell_value, "display_value": label}
+            result.append(shaped)
+        headers = {"X-Total-Count": str(len(rows))} if self.send_total else {}
+        return httpx.Response(200, json={"result": result}, headers=headers)
+
+    def queries(self) -> list[str]:
+        return [r.url.params.get("sysparm_query", "") for r in self.requests]
+
+    def offsets(self) -> list[int]:
+        return [int(r.url.params.get("sysparm_offset", "0")) for r in self.requests]
+
+
+@pytest.fixture
+def servicenow(monkeypatch) -> MockTable:
+    mock = MockTable()
+    real = httpx.AsyncClient
+
+    def factory(**kwargs: Any) -> httpx.AsyncClient:
+        return real(transport=httpx.MockTransport(mock), **kwargs)
+
+    monkeypatch.setattr(_http.httpx, "AsyncClient", factory)
+    return mock
+
+
+# -- catalogue ------------------------------------------------------------------------
+
+
+def test_every_object_type_is_prefixed_and_valid():
+    assert ALL_OBJECT_TYPE_IDS
+    for type_id in ALL_OBJECT_TYPE_IDS:
+        assert type_id.startswith(ID_PREFIX)
+        validate_object_type_id(type_id)
+    assert sorted(spec.id for spec in object_type_specs()) == sorted(ALL_OBJECT_TYPE_IDS)
+
+
+def test_relationships_point_at_catalogued_families_and_read_columns():
+    for family in BY_ID.values():
+        for relationship in family.mapping.relationships:
+            assert relationship.target_object_type in BY_ID, (family.id, relationship)
+            assert relationship.source in family.columns_read, (family.id, relationship)
+
+
+def test_every_attribute_path_reads_a_column_the_family_asks_for():
+    for family in BY_ID.values():
+        for path in family.mapping.field_map.values():
+            assert path.removeprefix(f"{DISPLAY}.") in family.columns_read, (family.id, path)
+
+
+def test_devices_and_sites_are_families_and_delta_is_declared():
+    provider = _provider()
+    supported = {
+        str(r.value if isinstance(r, ResourceType) else r) for r in provider.supported_resources
+    }
+    assert ResourceType.DEVICE.value not in supported
+    assert ResourceType.SITE.value not in supported
+    assert Capability.DELTA in provider.capabilities
+
+
+# -- config ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"url": URL, "username": USERNAME, "secret_ref": "plain-password"},
+        {"url": URL, "secret_ref": SECRET_REF},
+        {"url": "http://example.service-now.com", "username": USERNAME, "secret_ref": SECRET_REF},
+        {"url": URL, "username": "a:b", "secret_ref": SECRET_REF},
+        {"url": URL, "username": USERNAME, "secret_ref": SECRET_REF, "field_map": {"x": "y"}},
+        {"url": URL, "username": USERNAME, "secret_ref": SECRET_REF, "status_map": {"a": "b"}},
+        {
+            "url": URL,
+            "username": USERNAME,
+            "secret_ref": SECRET_REF,
+            "inventory_filter": {
+                "queries": {"servicenow.nothing": [{"field": "name", "value": "x"}]}
+            },
+        },
+        {
+            "url": URL,
+            "username": USERNAME,
+            "secret_ref": SECRET_REF,
+            "inventory_filter": {"queries": {GEAR: [{"field": "nmae", "value": "x"}]}},
+        },
+    ],
+)
+def test_bad_config_is_refused(config):
+    with pytest.raises(ValidationError):
+        ServiceNowProviderConfig.model_validate(config)
+
+
+def test_bearer_and_api_key_need_no_username_and_http_can_be_allowed():
+    for auth_type in ("bearer", "api_key"):
+        ServiceNowProviderConfig.model_validate(
+            {"url": URL, "auth_type": auth_type, "secret_ref": SECRET_REF}
+        )
+    ServiceNowProviderConfig.model_validate(
+        {
+            "url": "http://servicenow.lab",
+            "username": USERNAME,
+            "secret_ref": SECRET_REF,
+            "allow_insecure_auth": True,
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    ("rule", "message"),
+    [
+        ({"field": "name", "value": "a^ORname=b"}, "joins query conditions"),
+        ({"field": "name", "value": "a^NQname=b"}, "joins query conditions"),
+        ({"field": "name", "value": "a\nb"}, "control characters"),
+        ({"field": "name", "value": "  "}, "required"),
+        ({"field": "name", "lookup": "one_of", "value": ["a,b"]}, "commas"),
+        ({"field": "name", "lookup": "one_of", "value": []}, "between 1 and 500"),
+        ({"field": "name", "value": ["a", "b"]}, "needs lookup one_of"),
+        ({"field": "name", "value": "x" * 2049}, "at most 2048"),
+        ({"field": "Name", "value": "x"}, "pattern"),
+    ],
+)
+def test_a_rule_that_could_widen_or_break_the_query_is_refused(rule, message):
+    with pytest.raises(ValidationError, match=message):
+        ServiceNowFilterRule.model_validate(rule)
+
+
+@pytest.mark.parametrize(
+    ("rule", "condition"),
+    [
+        ({"field": "name", "value": " edge "}, "name=edge"),
+        ({"field": "name", "lookup": "contains", "value": "rtr"}, "nameLIKErtr"),
+        ({"field": "name", "lookup": "starts_with", "value": "hgm-"}, "nameSTARTSWITHhgm-"),
+        ({"field": "name", "lookup": "ends_with", "value": "-1"}, "nameENDSWITH-1"),
+        (
+            {"field": "install_status", "lookup": "one_of", "value": ["1", "3"]},
+            "install_statusIN1,3",
+        ),
+        ({"field": "install_status", "lookup": "one_of", "value": "7"}, "install_statusIN7"),
+    ],
+)
+def test_a_rule_becomes_one_condition(rule, condition):
+    assert ServiceNowFilterRule.model_validate(rule).condition == condition
+
+
+def test_status_map_is_lower_cased_and_safe_config_has_no_secret():
+    config = ServiceNowProviderConfig.model_validate(
+        {
+            "url": URL,
+            "username": USERNAME,
+            "secret_ref": SECRET_REF,
+            "status_map": {" Retired ": "Disabled", "": "active"},
+        }
+    )
+    assert config.status_map == {"retired": "disabled"}
+    assert PASSWORD not in str(config.safe_config())
+
+
+# -- credentials ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("auth_type", "header"),
+    [
+        ("basic", ("Authorization", BASIC)),
+        ("bearer", ("Authorization", f"Bearer {PASSWORD}")),
+        ("api_key", ("x-sn-apikey", PASSWORD)),
+    ],
+)
+async def test_each_auth_type_sends_its_header(servicenow, auth_type, header):
+    servicenow.expected_auth = header
+    servicenow.tables["cmdb_ci_netgear"] = [_gear(1)]
+    provider = _provider({"auth_type": auth_type})
+    found = await provider.list_objects(GEAR, context=_ctx())
+    assert [o.name for o in found] == ["edge-1"]
+
+
+async def test_a_refusal_is_auth_failed_and_never_echoes_the_secret(servicenow):
+    servicenow.tables["cmdb_ci_netgear"] = [_gear(1)]
+    provider = _provider(secret="wrong-password-0123456789")
+    with pytest.raises(InventoryProviderError) as raised:
+        await provider.list_objects(GEAR, context=_ctx())
+    assert raised.value.envelope.code == ProviderErrorCode.AUTH_FAILED
+    text = str(raised.value.envelope.to_dict())
+    assert "wrong-password-0123456789" not in text
+    wrong = base64.b64encode(f"{USERNAME}:wrong-password-0123456789".encode()).decode()
+    assert wrong not in text
+
+
+async def test_an_empty_secret_is_refused_before_any_request(servicenow):
+    with pytest.raises(InventoryProviderError) as raised:
+        await _provider(secret="  ").list_objects(GEAR, context=_ctx())
+    assert raised.value.envelope.code == ProviderErrorCode.AUTH_FAILED
+    assert servicenow.requests == []
+
+
+def test_servicenow_detail_reads_message_and_detail():
+    assert _servicenow_detail({"error": {"message": "No", "detail": "because"}}) == "No: because"
+    assert _servicenow_detail({"error": {"message": "No", "detail": None}}) == "No"
+    assert _servicenow_detail({"error": "flat"}) is None
+    assert _servicenow_detail(["x"]) is None
+
+
+# -- queries --------------------------------------------------------------------------
+
+
+async def test_filters_and_query_are_anded_and_sent_as_one_encoded_query(servicenow):
+    servicenow.tables["cmdb_ci_netgear"] = [
+        _gear(1, name="hgm-a"),
+        _gear(2, name="hgm-b", install_status=("7", "Retired")),
+        _gear(3, name="other"),
+    ]
+    provider = _provider(
+        {
+            "inventory_filter": {
+                "queries": {GEAR: [{"field": "name", "lookup": "starts_with", "value": "hgm-"}]}
+            }
+        }
+    )
+    found = await provider.list_objects(GEAR, {"status": ["1", "3"]}, context=_ctx())
+    assert [o.name for o in found] == ["hgm-a"]
+    assert servicenow.queries()[0] == "nameSTARTSWITHhgm-^install_statusIN1,3^ORDERBYsys_id"
+
+
+async def test_a_query_names_an_attribute_or_a_column(servicenow):
+    servicenow.tables["cmdb_ci_netgear"] = [_gear(1), _gear(2, model_id=(_sid(701), "Other"))]
+    provider = _provider()
+    by_attribute = await provider.list_objects(GEAR, {"model": _sid(700)}, context=_ctx())
+    by_column = await provider.list_objects(GEAR, {"model_id": _sid(700)}, context=_ctx())
+    assert [o.name for o in by_attribute] == [o.name for o in by_column] == ["edge-1"]
+
+
+@pytest.mark.parametrize("query", [{"nmae": "x"}, {"name": "a^NQname=b"}, {"name": ["a,b"]}])
+async def test_a_query_that_could_widen_the_read_is_refused(servicenow, query):
+    servicenow.tables["cmdb_ci_netgear"] = [_gear(1)]
+    with pytest.raises(InventoryProviderError) as raised:
+        await _provider().list_objects(GEAR, query, context=_ctx())
+    assert raised.value.envelope.code == ProviderErrorCode.MALFORMED_QUERY
+    assert servicenow.requests == []
+
+
+async def test_a_delta_read_starts_a_grace_window_before_the_marker(servicenow):
+    servicenow.tables["cmdb_ci_netgear"] = [
+        _gear(1, sys_updated_on="2026-12-01 09:54:59"),
+        _gear(2, sys_updated_on="2026-12-01 09:55:00"),
+        _gear(3, sys_updated_on="2026-12-01 10:00:00"),
+    ]
+    found = await _provider().list_objects(GEAR, context=_ctx(since="2026-12-01 10:00:00"))
+    assert [o.name for o in found] == ["edge-2", "edge-3"]
+    assert "sys_updated_on>=2026-12-01 09:55:00" in servicenow.queries()[0]
+    exact = await _provider({"delta_grace_seconds": 0}).list_objects(
+        GEAR, context=_ctx(since="2026-12-01 10:00:00")
+    )
+    assert [o.name for o in exact] == ["edge-3"]
+    assert [o.source_version["marker"] for o in exact] == ["2026-12-01 10:00:00"]
+
+
+@pytest.mark.parametrize("since", ["2026-12-01T10:00:00Z", "x^NQname=y", "yesterday"])
+async def test_a_marker_it_did_not_write_reads_everything(servicenow, since):
+    servicenow.tables["cmdb_ci_netgear"] = [_gear(1), _gear(2)]
+    found = await _provider().list_objects(GEAR, context=_ctx(since=since))
+    assert len(found) == 2
+    assert "sys_updated_on" not in servicenow.queries()[0]
+
+
+def test_the_grace_window_stops_at_the_first_second_there_is():
+    assert _earlier("0001-01-01 00:00:10", 300) == "0001-01-01 00:00:00"
+    assert _earlier("2026-12-01 10:00:00", 0) == "2026-12-01 10:00:00"
+
+
+# -- paging ---------------------------------------------------------------------------
+
+
+async def test_pages_are_keyed_by_the_last_sys_id(servicenow):
+    servicenow.tables["cmdb_ci_netgear"] = [_gear(n) for n in (5, 1, 4, 2, 3)]
+    pages = [
+        [o.name for o in page]
+        async for page in _provider({"page_size": 2}).iter_object_pages(GEAR, context=_ctx())
+    ]
+    assert pages == [["edge-1", "edge-2"], ["edge-3", "edge-4"], ["edge-5"]]
+    assert servicenow.offsets() == [0, 0, 0]
+    keys = [re.findall(r"sys_id>(\w+)", q) for q in servicenow.queries()]
+    assert keys == [[], [_sid(2)], [_sid(4)]]
+
+
+async def test_a_record_deleted_during_a_read_does_not_hide_a_live_one(servicenow):
+    """With offsets, deleting the first record after page one moved the third out of reach."""
+    rows = [_gear(n) for n in range(1, 6)]
+    servicenow.tables["cmdb_ci_netgear"] = rows
+
+    def delete_first(query: str) -> None:
+        if "sys_id>" in query and rows and rows[0]["sys_id"] == _sid(1):
+            rows.pop(0)
+
+    servicenow.on_query = delete_first
+    found = await _provider({"page_size": 2}).list_objects(GEAR, context=_ctx())
+    assert [o.name for o in found] == [f"edge-{n}" for n in range(1, 6)]
+
+
+async def test_a_short_page_hidden_by_acls_does_not_end_the_read(servicenow):
+    servicenow.tables["cmdb_ci_netgear"] = [_gear(n) for n in range(1, 7)]
+    servicenow.hidden = {_sid(2)}
+    found = await _provider({"page_size": 2}).list_objects(GEAR, context=_ctx())
+    assert [o.name for o in found] == ["edge-1", "edge-3", "edge-4", "edge-5", "edge-6"]
+
+
+async def test_a_window_the_acls_empty_is_stepped_past_by_offset(servicenow):
+    servicenow.tables["cmdb_ci_netgear"] = [_gear(n) for n in range(1, 8)]
+    servicenow.hidden = {_sid(3), _sid(4)}
+    found = await _provider({"page_size": 2}).list_objects(GEAR, context=_ctx())
+    assert [o.name for o in found] == ["edge-1", "edge-2", "edge-5", "edge-6", "edge-7"]
+    assert servicenow.offsets() == [0, 0, 2, 0]
+
+
+async def test_records_out_of_sys_id_order_fail_the_read(servicenow):
+    servicenow.tables["cmdb_ci_netgear"] = [_gear(n) for n in (1, 3, 2)]
+    servicenow.sort = False
+    with pytest.raises(InventoryProviderError) as raised:
+        await _provider({"page_size": 3}).list_objects(GEAR, context=_ctx())
+    assert raised.value.envelope.code == ProviderErrorCode.PAGINATION_FAILED
+
+
+async def test_without_a_total_a_short_page_ends_the_read_and_a_full_one_fails(servicenow):
+    servicenow.tables["cmdb_ci_netgear"] = [_gear(n) for n in range(1, 4)]
+    servicenow.send_total = False
+    found = await _provider({"page_size": 5}).list_objects(GEAR, context=_ctx())
+    assert len(found) == 3
+    with pytest.raises(InventoryProviderError) as raised:
+        await _provider({"page_size": 2}).list_objects(GEAR, context=_ctx())
+    assert raised.value.envelope.code == ProviderErrorCode.PAGINATION_FAILED
+
+
+async def test_the_page_limit_raises_rather_than_returning_a_short_answer(servicenow):
+    servicenow.tables["cmdb_ci_netgear"] = [_gear(n) for n in range(1, 10)]
+    with pytest.raises(InventoryProviderError) as raised:
+        await _provider({"page_size": 2}, max_pages=2).list_objects(GEAR, context=_ctx())
+    assert raised.value.envelope.code == ProviderErrorCode.PAGINATION_FAILED
+
+
+async def test_a_limit_reads_no_more_than_it_shows(servicenow):
+    servicenow.tables["cmdb_ci_netgear"] = [_gear(n) for n in range(1, 10)]
+    found = await _provider().list_objects(GEAR, limit=2, context=_ctx())
+    assert len(found) == 2
+    assert len(servicenow.requests) == 1
+    assert servicenow.requests[0].url.params["sysparm_limit"] == "2"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"result": {"sys_id": "x"}},
+        ["not", "an", "object"],
+        {"result": ["row"]},
+        {"result": [{"name": {"value": "no sys_id"}}]},
+        {"result": [{"sys_id": {"value": "NOT-A-SYS-ID"}}]},
+    ],
+)
+async def test_a_malformed_list_fails_the_read(servicenow, body):
+    servicenow.override = lambda request: httpx.Response(200, json=body)
+    with pytest.raises(InventoryProviderError) as raised:
+        await _provider().list_objects(GEAR, context=_ctx())
+    assert raised.value.envelope.code == ProviderErrorCode.PAGINATION_FAILED
+
+
+# -- mapping and single reads ---------------------------------------------------------
+
+
+async def test_a_record_maps_values_labels_edges_link_and_marker(servicenow):
+    servicenow.tables["cmdb_ci_netgear"] = [_gear(1)]
+    [obj] = await _provider().list_objects(GEAR, context=_ctx())
+    assert obj.external_id == _sid(1)
+    assert obj.attributes["class"] == "IP Router"
+    assert obj.attributes["status"] == "Installed"
+    assert obj.attributes["location"] == "Amsterdam DC"
+    assert obj.attributes["model"] == "Router 1000"
+    # ServiceNow's "" is no value.
+    assert obj.attributes["fqdn"] is None
+    assert obj.attributes["company"] is None
+    edges = {edge.rel: edge.target_external_id for edge in obj.relationships}
+    assert edges == {"location": _sid(900), "manufacturer": _sid(800), "model": _sid(700)}
+    assert obj.descriptive["provider_url"] == f"{URL}/cmdb_ci_ip_router.do?sys_id={_sid(1)}"
+    assert obj.source_version == {"marker": "2026-12-01 10:00:00"}
+
+
+async def test_a_link_uses_the_family_table_without_a_usable_class(servicenow):
+    servicenow.tables["cmdb_ci_netgear"] = [
+        _gear(1, sys_class_name=("x.y/../z", "Odd"), sys_updated_on="not a stamp")
+    ]
+    [obj] = await _provider({"public_url": "https://sn.example"}).list_objects(GEAR, context=_ctx())
+    assert (
+        obj.descriptive["provider_url"] == f"https://sn.example/cmdb_ci_netgear.do?sys_id={_sid(1)}"
+    )
+    assert "marker" not in obj.source_version
+
+
+async def test_get_object_reads_one_record_through_the_filters(servicenow):
+    servicenow.tables["cmdb_ci_netgear"] = [_gear(1, name="hgm-a"), _gear(2, name="other")]
+    provider = _provider(
+        {
+            "inventory_filter": {
+                "queries": {GEAR: [{"field": "name", "lookup": "starts_with", "value": "hgm-"}]}
+            }
+        }
+    )
+    obj = await provider.get_object(GEAR, _sid(1), context=_ctx())
+    assert obj.name == "hgm-a"
+    assert servicenow.queries()[-1] == (f"nameSTARTSWITHhgm-^sys_id={_sid(1)}^ORDERBYsys_id")
+    for missing in (_sid(2), _sid(3), "987654321", _sid(0xABC).upper()):
+        with pytest.raises(InventoryProviderError) as raised:
+            await provider.get_object(GEAR, missing, context=_ctx())
+        assert raised.value.envelope.code == ProviderErrorCode.NOT_FOUND
+
+
+def test_an_unknown_family_is_refused():
+    with pytest.raises(InventoryProviderError) as raised:
+        _provider()._family("servicenow.nothing", "op")
+    assert raised.value.envelope.code == ProviderErrorCode.MALFORMED_QUERY
+
+
+async def test_devices_and_sites_are_read_as_families(servicenow):
+    provider = _provider()
+    for call in (
+        provider.list(ResourceType.DEVICE, context=_ctx()),
+        provider.get(ResourceType.SITE, "x", context=_ctx()),
+        provider.query_devices("", context=_ctx()),
+        provider.list_sites(context=_ctx()),
+    ):
+        with pytest.raises(InventoryProviderError) as raised:
+            await call
+        assert raised.value.envelope.code == ProviderErrorCode.SCHEMA_VALIDATION_FAILED
+    assert await provider.list(ResourceType.VLAN, context=_ctx()) == []
+    with pytest.raises(InventoryProviderError):
+        await provider.get(ResourceType.VLAN, "x", context=_ctx())
+
+
+# -- connection test, discovery and bindings ------------------------------------------
+
+
+async def test_connection_and_discovery_read_one_record(servicenow):
+    servicenow.tables["cmdb_ci_netgear"] = [_gear(1)]
+    provider = _provider()
+    result = await provider.test_connection(context=_ctx("test_connection"))
+    assert result.ok, result
+    discovery = await provider.discover(context=_ctx("discover"))
+    assert {spec.id for spec in discovery.object_types} == set(ALL_OBJECT_TYPE_IDS)
+    assert {(b.target, b.object_type) for b in discovery.bindings} == {
+        ("device", GEAR),
+        ("site", LOCATION),
+    }
+
+
+async def test_a_failed_connection_is_reported_not_raised(servicenow):
+    result = await _provider(secret="wrong-password-0123456789").test_connection(
+        context=_ctx("test_connection")
+    )
+    assert not result.ok
+    assert result.error is not None
+    assert result.error["code"] == ProviderErrorCode.AUTH_FAILED.value
+
+
+def test_bindings_carry_the_status_map_and_credential_paths():
+    config = ServiceNowProviderConfig.model_validate(
+        {
+            "url": URL,
+            "username": USERNAME,
+            "secret_ref": SECRET_REF,
+            "status_map": {"retired": "disabled"},
+            "field_map": {"access_config.ssh.username_ref": "short_description"},
+        }
+    )
+    device, site = bindings_for(config, object_types=[GEAR, LOCATION])
+    assert device.maintenance_state_map == {"*": "active", "retired": "disabled"}
+    assert device.secret_refs == {"ssh.username_ref": "short_description"}
+    assert site.object_type == LOCATION
+    assert bindings_for(config, object_types=[LOCATION]) == (site,)
+
+
+def test_the_factory_builds_a_provider():
+    provider = build_servicenow_provider(
+        provider_id="servicenow:x",
+        config={"url": URL, "username": USERNAME, "secret_ref": SECRET_REF},
+        services=FakePlatformServices(token=PASSWORD, provider_id="servicenow:x"),
+    )
+    assert provider.provider_type == "servicenow"
+
+
+def test_the_mock_reads_only_what_it_knows():
+    with pytest.raises(AssertionError):
+        _matches({"name": "x"}, "name!=x")
+    assert parse_qs(urlsplit("https://x/?a=1").query) == {"a": ["1"]}

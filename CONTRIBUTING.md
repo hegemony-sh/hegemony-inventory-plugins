@@ -256,6 +256,38 @@ task test:integration:jira
 
 The seed task is needed once per site; it creates only what is missing.
 
+[`tests/integration/test_servicenow_contract.py`](tests/integration/test_servicenow_contract.py)
+runs the ServiceNow provider through the shared contract against a real instance, such
+as a free [personal developer instance](https://developer.servicenow.com). The data
+lives in the instance: 26 network gear CIs (configuration items) named `hgm-…`, with
+adapters, addresses and networks, put there by
+[`tests/integration/servicenow_seed.py`](tests/integration/servicenow_seed.py). They sit
+under ServiceNow's own demo locations (Apac/Japan/Tokyo) and use its demo manufacturer
+and models, which every developer instance ships, because creating those needs more
+than the `itil` role. The tests scope the provider to that data with filters.
+
+The [Integration (ServiceNow) workflow](.github/workflows/integration-servicenow.yml)
+runs nightly and by hand, on `main` only, because its credentials
+(`SERVICENOW_USERNAME` and `SERVICENOW_PASSWORD`) live in the `integration-saas`
+environment. The variable `SERVICENOW_URL` there points it at another instance. It runs
+the seed first, which puts back anything missing or changed: a developer instance is
+wiped when it is reclaimed. A developer instance also sleeps when idle; the seed step
+then fails with a message to wake it at developer.servicenow.com.
+
+Locally, with a user that has `itil` (to seed) or `cmdb_read` (to test):
+
+```bash
+export SERVICENOW_URL=https://dev12345.service-now.com SERVICENOW_USERNAME=... SERVICENOW_PASSWORD=...
+```
+
+```bash
+task test:integration:servicenow:seed
+```
+
+```bash
+task test:integration:servicenow
+```
+
 ## Commit messages and pull requests
 
 Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/),

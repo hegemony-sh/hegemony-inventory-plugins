@@ -1,0 +1,93 @@
+# SPDX-FileCopyrightText: 2026 Rexonix s.r.o.
+# SPDX-FileContributor: Jakub Trávník <jakub.travnik@gmail.com>
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+name: Integration (ServiceNow)
+
+# The ServiceNow provider against a real instance, through the shared provider contract
+# (tests/integration/test_servicenow_contract.py). ServiceNow cannot run in a container,
+# so the synthetic data lives in the instance. A run first puts back whatever of it is
+# missing or changed (tests/integration/servicenow_seed.py): a personal developer
+# instance is wiped when it is reclaimed, and the seed restores it.
+#
+# The credentials live in the `integration-saas` environment, which only `main` may
+# use, so a pull request's code never sees them. So this runs on `main` only: nightly
+# and by hand. Until the secrets are set the job skips with a notice. A developer
+# instance that is asleep fails the seed step with a message to wake it.
+
+on:
+  schedule:
+    - cron: "29 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: integration-servicenow
+  cancel-in-progress: false
+
+env:
+  PYTHON_VERSION: "3.14"
+
+jobs:
+  servicenow:
+    name: ServiceNow (developer instance)
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: integration-saas
+    env:
+      UV_PYTHON: "3.14"
+      SERVICENOW_URL: ${{ vars.SERVICENOW_URL || 'https://dev514002.service-now.com' }}
+    steps:
+      - name: Check the account is configured
+        id: configured
+        env:
+          SERVICENOW_USERNAME: ${{ secrets.SERVICENOW_USERNAME }}
+          SERVICENOW_PASSWORD: ${{ secrets.SERVICENOW_PASSWORD }}
+        run: |
+          if [ -z "$SERVICENOW_USERNAME" ] || [ -z "$SERVICENOW_PASSWORD" ]; then
+            echo "::notice::ServiceNow tests skipped: set the SERVICENOW_USERNAME and SERVICENOW_PASSWORD secrets in the integration-saas environment"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        if: steps.configured.outputs.ready == 'true'
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        if: steps.configured.outputs.ready == 'true'
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install uv
+        if: steps.configured.outputs.ready == 'true'
+        uses: astral-sh/setup-uv@5a095e7a2014a4212f075830d4f7277575a9d098 # v7
+        with:
+          version: "0.9.28"
+
+      - name: Install dependencies
+        if: steps.configured.outputs.ready == 'true'
+        run: uv sync --frozen --all-packages
+
+      - name: Seed the synthetic data
+        if: steps.configured.outputs.ready == 'true'
+        env:
+          SERVICENOW_USERNAME: ${{ secrets.SERVICENOW_USERNAME }}
+          SERVICENOW_PASSWORD: ${{ secrets.SERVICENOW_PASSWORD }}
+        run: uv run python -m tests.integration.servicenow_seed
+
+      - name: Run integration tests
+        if: steps.configured.outputs.ready == 'true'
+        env:
+          SERVICENOW_USERNAME: ${{ secrets.SERVICENOW_USERNAME }}
+          SERVICENOW_PASSWORD: ${{ secrets.SERVICENOW_PASSWORD }}
+        run: >-
+          uv run pytest tests/integration/test_servicenow_contract.py
+          -m integration -v --tb=short --no-cov

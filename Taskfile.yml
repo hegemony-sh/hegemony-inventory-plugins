@@ -98,6 +98,20 @@ tasks:
     cmds:
       - uv run python -m tests.integration.jira_seed
 
+  test:integration:servicenow:
+    desc: "Run the ServiceNow integration tests against an instance; only reads it. Needs SERVICENOW_URL, SERVICENOW_USERNAME and SERVICENOW_PASSWORD in the environment"
+    requires:
+      vars: [SERVICENOW_URL, SERVICENOW_USERNAME, SERVICENOW_PASSWORD]
+    cmds:
+      - uv run pytest tests/integration/test_servicenow_contract.py -m integration -v --tb=short --no-cov {{.CLI_ARGS}}
+
+  test:integration:servicenow:seed:
+    desc: "Create or correct the synthetic CIs the ServiceNow tests read. Needs SERVICENOW_URL, SERVICENOW_USERNAME and SERVICENOW_PASSWORD"
+    requires:
+      vars: [SERVICENOW_URL, SERVICENOW_USERNAME, SERVICENOW_PASSWORD]
+    cmds:
+      - uv run python -m tests.integration.servicenow_seed
+
   test:verbose:
     desc: Run Python tests with verbose output
     cmds:
