@@ -55,13 +55,15 @@ ADDRESSES = "servicenow.ip_address"
 NETWORKS = "servicenow.ip_network"
 
 
+SYNTHETIC = [{"field": "name", "lookup": "starts_with", "value": seed.PREFIX}]
+
+
 def _scope(seeded: seed.Seeded) -> dict[str, list[dict]]:
     """Filters that leave the seeded records and their demo locations, and nothing else."""
-    synthetic = [{"field": "name", "lookup": "starts_with", "value": seed.PREFIX}]
     return {
-        DEVICES: synthetic,
-        ADAPTERS: synthetic,
-        NETWORKS: synthetic,
+        DEVICES: SYNTHETIC,
+        ADAPTERS: SYNTHETIC,
+        NETWORKS: SYNTHETIC,
         ADDRESSES: [{"field": "ip_address", "lookup": "one_of", "value": sorted(seeded.addresses)}],
         LOCATIONS: [
             {"field": "sys_id", "lookup": "one_of", "value": sorted(seeded.locations.values())}
@@ -70,7 +72,7 @@ def _scope(seeded: seed.Seeded) -> dict[str, list[dict]]:
 
 
 def servicenow_provider(
-    seeded: seed.Seeded,
+    seeded: seed.Seeded | None,
     provider_id: str = PROVIDER_ID,
     *,
     username: str | None = None,
@@ -78,13 +80,16 @@ def servicenow_provider(
     **config,
 ) -> ServiceNowInventoryProvider:
     queries = config.pop("queries", None)
+    if queries is None:
+        assert seeded is not None, "without the seed, pass queries"
+        queries = _scope(seeded)
     return ServiceNowInventoryProvider(
         provider_id=provider_id,
         config={
             "url": seed.URL,
             "username": username or seed.USERNAME,
             "secret_ref": SECRET_REF,
-            "inventory_filter": {"queries": queries or _scope(seeded)},
+            "inventory_filter": {"queries": queries},
             **config,
         },
         services=FakePlatformServices(
@@ -146,8 +151,11 @@ class TestServiceNowProviderContract(InventoryProviderContract):
         return DEVICES
 
     @pytest.fixture
-    def broken_provider(self, seeded) -> ServiceNowInventoryProvider:
-        return servicenow_provider(seeded, username=NO_SUCH_USER, password=WRONG_PASSWORD)
+    def broken_provider(self) -> ServiceNowInventoryProvider:
+        # Its login is refused before it reads a row, so it needs no scope from the seed.
+        return servicenow_provider(
+            None, username=NO_SUCH_USER, password=WRONG_PASSWORD, queries={DEVICES: SYNTHETIC}
+        )
 
     @pytest.fixture
     def secret_values(self) -> tuple[str, ...]:
