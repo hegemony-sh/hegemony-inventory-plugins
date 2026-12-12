@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import builtins
 import uuid
-from collections.abc import AsyncIterator, Iterable, Mapping
+from collections.abc import AsyncIterator, Iterable, Iterator, Mapping
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from time import monotonic
@@ -23,6 +23,7 @@ from hegemony_inventory_sdk import (
     InventoryProvider,
     InventoryProviderError,
     ObjectDescriptor,
+    ObjectRelationship,
     PlatformServices,
     ProjectionBinding,
     ProviderCallContext,
@@ -31,6 +32,7 @@ from hegemony_inventory_sdk import (
     ResourceRef,
     ResourceType,
     SiteRef,
+    extract_path,
     map_record,
 )
 
@@ -63,6 +65,28 @@ def _query_to_expr(query: Mapping[str, Any] | None) -> str:
         else:
             pairs.append((str(key), str(value)))
     return urlencode(pairs)
+
+
+def _list_edges(
+    family: NautobotObjectType, item: Mapping[str, Any]
+) -> Iterator[ObjectRelationship]:
+    """One edge per related object in each of the family's list-valued relationships."""
+    for relationship in family.list_relationships:
+        related = extract_path(item, relationship.source)
+        if not isinstance(related, list):
+            continue
+        seen: set[str] = set()
+        for element in related:
+            raw = element.get("id") if isinstance(element, Mapping) else None
+            target = raw.strip() if isinstance(raw, str) else ""
+            if not target or target in seen:
+                continue
+            seen.add(target)
+            yield ObjectRelationship(
+                rel=relationship.rel,
+                target_object_type=relationship.target_object_type,
+                target_external_id=target,
+            )
 
 
 def _is_uuid(value: str) -> bool:
@@ -242,8 +266,9 @@ class NautobotInventoryProvider(InventoryProvider):
             )
         scope = self._scope(family, context.operation)
         if not scope:
+            controls = urlencode((("depth", _DEPTH), *family.read_params))
             payload = await self._http.request_json(
-                f"{family.endpoint}{quote(identifier, safe='')}/?depth={_DEPTH}",
+                f"{family.endpoint}{quote(identifier, safe='')}/?{controls}",
                 context.operation,
             )
         else:
@@ -294,7 +319,12 @@ class NautobotInventoryProvider(InventoryProvider):
                 urlencode({"last_updated__gte": self._since_with_grace(context.since)}),
                 operation=context.operation,
             )
-        controls = [("limit", str(self.config.page_size)), ("depth", _DEPTH), *_ORDERING]
+        controls = [
+            ("limit", str(self.config.page_size)),
+            ("depth", _DEPTH),
+            *family.read_params,
+            *_ORDERING,
+        ]
         tail = urlencode(controls)
         return f"{family.endpoint}?{query}&{tail}" if query else f"{family.endpoint}?{tail}"
 
@@ -333,7 +363,12 @@ class NautobotInventoryProvider(InventoryProvider):
         marker = item.get("last_updated")
         if family.delta and isinstance(marker, str) and marker:
             source_version["marker"] = marker
-        return replace(descriptor, descriptive=descriptive, source_version=source_version)
+        return replace(
+            descriptor,
+            descriptive=descriptive,
+            source_version=source_version,
+            relationships=(*descriptor.relationships, *_list_edges(family, item)),
+        )
 
     # -- connection test and discovery --------------------------------------------------
 

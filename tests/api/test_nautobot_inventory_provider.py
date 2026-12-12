@@ -466,3 +466,60 @@ async def test_an_address_links_to_its_namespace_through_its_parent(nautobot):
     assert edges["namespace"].target_external_id == namespace
     assert edges["parent"].target_external_id == LOCATION_ID
     assert obj.attributes["parent"] == "10.0.0.0/16"
+
+
+async def test_an_address_links_to_every_interface_it_is_assigned_to(nautobot):
+    """One edge per assignment, read inline: 3.x serves them only with exclude_m2m=false."""
+    interface_a = "1a2b3c4d-0000-4000-8000-000000000001"
+    interface_b = "1a2b3c4d-0000-4000-8000-000000000002"
+    vm_interface = "1a2b3c4d-0000-4000-8000-000000000003"
+    nautobot.routes["/api/ipam/ip-addresses/"] = {
+        "results": [
+            {
+                "id": DEVICE_ID,
+                "address": "10.0.0.1/32",
+                "display": "10.0.0.1/32",
+                "interfaces": [
+                    {"id": interface_a, "object_type": "dcim.interface"},
+                    {"id": interface_b, "object_type": "dcim.interface"},
+                    {"id": interface_a, "object_type": "dcim.interface"},
+                    {"object_type": "dcim.interface"},
+                ],
+                "vm_interfaces": [
+                    {"id": vm_interface, "object_type": "virtualization.vminterface"}
+                ],
+            }
+        ],
+        "next": None,
+    }
+    [obj] = await _provider().list_objects("nautobot.ip_address", context=_ctx())
+    assert nautobot.query()["exclude_m2m"] == ["false"]
+    edges = sorted((e.rel, e.target_object_type, e.target_external_id) for e in obj.relationships)
+    assert edges == [
+        ("interface", "nautobot.interface", interface_a),
+        ("interface", "nautobot.interface", interface_b),
+        ("vm_interface", "nautobot.vm_interface", vm_interface),
+    ]
+    spec = BY_ID["nautobot.ip_address"].spec
+    assert {(r.rel, r.target_object_type) for r in spec.relationships} >= {
+        ("interface", "nautobot.interface"),
+        ("vm_interface", "nautobot.vm_interface"),
+    }
+
+
+async def test_an_unassigned_address_has_no_interface_edge(nautobot):
+    nautobot.routes[f"/api/ipam/ip-addresses/{DEVICE_ID}/"] = {
+        "id": DEVICE_ID,
+        "address": "10.0.0.1/32",
+        "interfaces": [],
+        "vm_interfaces": None,
+    }
+    obj = await _provider().get_object("nautobot.ip_address", DEVICE_ID, context=_ctx())
+    assert nautobot.query()["exclude_m2m"] == ["false"]
+    assert not [e for e in obj.relationships if e.rel in {"interface", "vm_interface"}]
+
+
+async def test_other_families_do_not_ask_for_many_to_many_fields(nautobot):
+    nautobot.routes["/api/dcim/devices/"] = {"results": [], "next": None}
+    await _provider().list_objects("nautobot.device", context=_ctx())
+    assert "exclude_m2m" not in nautobot.query()

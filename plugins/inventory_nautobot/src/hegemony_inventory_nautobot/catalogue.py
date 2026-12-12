@@ -129,6 +129,13 @@ class NautobotObjectType:
     #: (interfaces) answer such a filter with 400 "Unknown filter field", so those
     #: families carry no delta marker and are always read in full.
     delta: bool = True
+    #: Edges read from a list of related objects, one edge per element: ``source`` is
+    #: the list's path and each element's ``id`` is the target. The SDK's mapping reads
+    #: one target per edge, so these are applied by the provider after it.
+    list_relationships: tuple[RelationshipMapping, ...] = ()
+    #: Query parameters every read of this family sends, beside the filters: how the
+    #: record is rendered, not which records are returned.
+    read_params: tuple[tuple[str, str], ...] = ()
 
     @property
     def id(self) -> str:
@@ -164,7 +171,7 @@ class NautobotObjectType:
                 ObjectTypeRelationshipSpec(
                     rel=relationship.rel, target_object_type=relationship.target_object_type
                 )
-                for relationship in self.relationships
+                for relationship in (*self.relationships, *self.list_relationships)
             ),
             ui=ObjectTypeUIHints(columns=self.columns, search_fields=self.search_fields),
         )
@@ -476,6 +483,15 @@ OBJECT_TYPES: tuple[NautobotObjectType, ...] = (
             _rel("parent", "prefix", "parent.id"),
             _rel("tenant", "tenant", "tenant.id"),
         ),
+        # Nautobot assigns an address to interfaces through a many-to-many table
+        # (/api/ipam/ip-address-to-interface/), and serves both sides inline on the
+        # address: 2.4 by default, 3.x only when asked with exclude_m2m=false. Reading
+        # them here costs nothing extra; reading the table would be a second family.
+        list_relationships=(
+            _rel("interface", "interface", "interfaces"),
+            _rel("vm_interface", "vm_interface", "vm_interfaces"),
+        ),
+        read_params=(("exclude_m2m", "false"),),
     ),
     NautobotObjectType(
         name="prefix",

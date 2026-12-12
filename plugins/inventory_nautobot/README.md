@@ -172,6 +172,16 @@ names. A device type's manufacturer is two levels down and is not read; the devi
 `device_type_display` (for example `Cisco C9300`), and the device type family has the
 manufacturer.
 
+## Addresses and interfaces
+
+Nautobot assigns an IP address to interfaces through a many-to-many table
+(`/api/ipam/ip-address-to-interface/`), so one address can sit on several interfaces.
+Each `nautobot.ip_address` carries one `interface` edge per device interface and one
+`vm_interface` edge per VM interface it is assigned to; Hegemony shows the reverse
+direction on the interface. The assignments are read inline with the address
+(`exclude_m2m=false`, which Nautobot 3.x needs and 2.4 already defaults to), so no
+extra request is made.
+
 ## Linking back to Nautobot
 
 Every object carries `descriptive.provider_url`, the Nautobot UI page for it, built from
@@ -184,8 +194,6 @@ browser reaches Nautobot at a different address than the API connection.
   the `custom_fields` attribute, and plugin models are not offered.
 - No tenant mapping. Use an `inventory_filter` rule on `tenant`, or a token whose
   Nautobot permissions enforce the boundary.
-- Interfaces carry no IP-address edge: Nautobot assigns addresses to interfaces through
-  a separate many-to-many table.
 
 ## Tested releases
 

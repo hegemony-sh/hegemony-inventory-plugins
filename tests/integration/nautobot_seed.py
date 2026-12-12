@@ -63,6 +63,9 @@ class Seeded:
     location_types: dict[str, str] = field(default_factory=dict)
     locations: dict[str, str] = field(default_factory=dict)
     devices: dict[str, str] = field(default_factory=dict)
+    #: Each device's management interface, and the address assigned to it.
+    interfaces: dict[str, str] = field(default_factory=dict)
+    interface_ips: dict[str, str] = field(default_factory=dict)
     device_ips: dict[str, str] = field(default_factory=dict)
     ip_ids: list[str] = field(default_factory=list)
     vlans: dict[str, str] = field(default_factory=dict)
@@ -73,6 +76,11 @@ class Seeded:
     device_type: str = ""
     role: str = ""
     platform: str = ""
+    cluster_type: str = ""
+    cluster: str = ""
+    virtual_machine: str = ""
+    vm_interface: str = ""
+    vm_ip: str = ""
 
 
 def seed_contract_data(api: httpx.Client) -> Seeded:
@@ -165,8 +173,40 @@ def seed_contract_data(api: httpx.Client) -> Seeded:
             f"dcim/devices/{device['id']}/", json={"primary_ip4": ip["id"]}
         ).raise_for_status()
         seeded.ip_ids.append(ip["id"])
+        seeded.interfaces[name] = interface["id"]
+        seeded.interface_ips[interface["id"]] = ip["id"]
         seeded.devices[name] = device["id"]
         seeded.device_ips[name] = address
+
+    # A virtual machine whose interface holds an address: the other side of the
+    # address-to-interface table.
+    seeded.cluster_type = create(api, "virtualization/cluster-types/", {"name": "Lab"})["id"]
+    seeded.cluster = create(
+        api,
+        "virtualization/clusters/",
+        {"name": "lab-cluster", "cluster_type": seeded.cluster_type},
+    )["id"]
+    seeded.virtual_machine = create(
+        api,
+        "virtualization/virtual-machines/",
+        {"name": "vm-1", "cluster": seeded.cluster, "status": active},
+    )["id"]
+    seeded.vm_interface = create(
+        api,
+        "virtualization/interfaces/",
+        {"virtual_machine": seeded.virtual_machine, "name": "eth0", "status": active},
+    )["id"]
+    seeded.vm_ip = create(
+        api,
+        "ipam/ip-addresses/",
+        {"address": "10.0.2.1/32", "namespace": namespace, "status": active},
+    )["id"]
+    create(
+        api,
+        "ipam/ip-address-to-interface/",
+        {"ip_address": seeded.vm_ip, "vm_interface": seeded.vm_interface},
+    )
+    seeded.ip_ids.append(seeded.vm_ip)
 
     for name, vid in (("users", 120), ("voice", 130)):
         seeded.vlans[name] = create(
@@ -178,6 +218,9 @@ def seed_contract_data(api: httpx.Client) -> Seeded:
 def delete_seeded(api: httpx.Client, seeded: Seeded) -> None:
     """Remove what :func:`seed_contract_data` made, dependants first."""
     delete_all(api, "dcim/devices/", seeded.devices.values())
+    delete_all(api, "virtualization/virtual-machines/", [seeded.virtual_machine])
+    delete_all(api, "virtualization/clusters/", [seeded.cluster])
+    delete_all(api, "virtualization/cluster-types/", [seeded.cluster_type])
     delete_all(api, "ipam/ip-addresses/", seeded.ip_ids)
     delete_all(api, "ipam/vlans/", seeded.vlans.values())
     delete_all(api, "ipam/prefixes/", seeded.prefixes.values())

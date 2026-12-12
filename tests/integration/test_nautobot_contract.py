@@ -186,3 +186,28 @@ class TestNautobotProviderContract(InventoryProviderContract):
             edges = {edge.rel: edge.target_external_id for edge in obj.relationships}
             assert edges["namespace"] == seeded.namespace, obj.name
             assert edges["parent"] == seeded.prefixes["10.0.0.0/16"], obj.name
+
+    async def test_addresses_link_to_the_interfaces_they_are_assigned_to(self, seeded):
+        """Read inline from the address on 2.4 and 3.x alike (3.x needs exclude_m2m=false)."""
+        provider = nautobot_provider(PROVIDER_ID)
+        objects = await provider.list_objects(
+            "nautobot.ip_address", context=context(provider, "preview")
+        )
+        edges = {
+            obj.external_id: sorted(
+                (edge.rel, edge.target_external_id)
+                for edge in obj.relationships
+                if edge.rel in {"interface", "vm_interface"}
+            )
+            for obj in objects
+        }
+        for interface, address in seeded.interface_ips.items():
+            assert edges[address] == [("interface", interface)]
+        assert edges[seeded.vm_ip] == [("vm_interface", seeded.vm_interface)]
+        # The single-object read renders the same edges.
+        one = await provider.get_object(
+            "nautobot.ip_address", seeded.vm_ip, context=context(provider, "get_object")
+        )
+        assert ("vm_interface", seeded.vm_interface) in {
+            (edge.rel, edge.target_external_id) for edge in one.relationships
+        }
