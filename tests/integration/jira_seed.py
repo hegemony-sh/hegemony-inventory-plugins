@@ -8,8 +8,9 @@
 Unlike the Docker-backed sources, Jira Cloud cannot be started for a run, so the data
 lives in a real site and stays there. ``python -m tests.integration.jira_seed`` creates
 whatever of it is missing (a schema, nine object types and 86 objects) and changes
-nothing that is already there; run it once per site. The tests only look the data up
-(:func:`load`), so a test run never writes to the site.
+nothing that is already there; run it once per site, and again when this seed gains
+data. The tests only look the data up (:func:`load`), so a test run never writes to
+the site.
 
 Every name and address is from the documentation ranges (RFC 5737, RFC 3849) and the
 example domains, so nothing here points at anything real.
