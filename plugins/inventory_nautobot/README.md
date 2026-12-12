@@ -41,7 +41,7 @@ picker.
 | `inventory_filter` | no | `{}` | A tenant and filters per object type; see [Scoping what is read](#scoping-what-is-read) |
 | `public_url` | no | connection URL | Browser-accessible Nautobot base URL used for source links |
 | `discover_app_models` | no | `false` | Also offer the models of installed Nautobot apps as families; see [Families from Nautobot apps](#families-from-nautobot-apps) |
-| `page_size` | no | `100` | Records requested per API page (1–1000) |
+| `page_size` | no | `100` | Records requested per API page (1–1000). Nautobot renders a large page slowly: a page of 1,000 devices can take longer than the default 10 s `timeout_seconds`, so raise the timeout with the page size |
 | `delta_grace_seconds` | no | `300` | How far behind the recorded marker a delta read starts |
 | `timeout_seconds` | no | `10` | Per-request timeout |
 | `max_response_bytes` | no | `67108864` | Largest response body this provider will read |
@@ -262,8 +262,9 @@ browser reaches Nautobot at a different address than the API connection.
 
 ## Tested releases
 
-The integration tests run the provider through the shared provider contract against
-real Nautobot servers on every pull request that touches it, on `main` and nightly:
+The integration tests run the provider through the shared provider contract, and
+large-data tests over 2,000 devices (500 on a pull request), against real Nautobot
+servers on every pull request that touches it, on `main` and nightly:
 the newest patch of the long-term 2.4 line and of the two newest 3.x minor versions
 (currently 2.4.48, 3.2.11 and 3.3.0). The nightly run also tries the newest Nautobot
 release. See `CONTRIBUTING.md` in the repository root for running them locally.

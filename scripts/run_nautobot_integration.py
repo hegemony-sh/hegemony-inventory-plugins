@@ -13,6 +13,7 @@ containers, or the ones on a laptop).
 The script writes a test-only configuration, empties the database (it drops the
 ``public`` schema), applies Nautobot's migrations from the start, creates a superuser and an API token, starts Nautobot's development server on a free loopback
 port, waits until the API answers, runs the Nautobot tests in ``tests/integration/``
+(the contract, and the large-data tests over ``NAUTOBOT_LARGE_DEVICES`` devices)
 against it and stops the server, whatever the outcome. CI and
 ``task test:integration:nautobot`` both call it, so a run on a laptop is the run CI
 does.
@@ -222,6 +223,7 @@ def main(argv: list[str]) -> int:
                         "-m",
                         "pytest",
                         "tests/integration/test_nautobot_contract.py",
+                        "tests/integration/test_nautobot_large.py",
                         "-m",
                         "integration",
                         "-v",

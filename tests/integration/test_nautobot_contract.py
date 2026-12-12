@@ -18,7 +18,7 @@ import pytest
 
 from hegemony_inventory_nautobot import NautobotInventoryProvider
 from hegemony_inventory_nautobot.catalogue import BY_ID
-from hegemony_inventory_sdk import InventoryLimits, InventoryProviderError, ProviderErrorCode
+from hegemony_inventory_sdk import InventoryProviderError, ProviderErrorCode
 from tests.contract.inventory_contract import (
     ExpectedDevice,
     ExpectedInventory,
@@ -28,7 +28,7 @@ from tests.contract.inventory_contract import (
     read_family,
 )
 from tests.integration import nautobot_seed
-from tests.inventory_fakes import FakePlatformServices
+from tests.integration.conftest import nautobot_provider
 
 pytestmark = [
     pytest.mark.integration,
@@ -40,24 +40,8 @@ pytestmark = [
 
 PROVIDER_ID = "nautobot:contract"
 APP = "nautobot.app."
-TOKEN_REF = "{{ secret('vault://inventory/nautobot/token') }}"
 # A token Nautobot never issued, shaped like a real one.
 WRONG_TOKEN = "2" * 40
-
-
-def nautobot_provider(provider_id: str, *, token: str | None = None, **config):
-    return NautobotInventoryProvider(
-        provider_id=provider_id,
-        config={"url": nautobot_seed.URL, "token_ref": TOKEN_REF, **config},
-        services=FakePlatformServices(
-            token=nautobot_seed.TOKEN if token is None else token,
-            provider_id=provider_id,
-            provider_type="nautobot",
-            limits=InventoryLimits(
-                max_provider_pages=100, max_run_targets=100_000, max_preview_devices=500
-            ),
-        ),
-    )
 
 
 @pytest.fixture(scope="module")

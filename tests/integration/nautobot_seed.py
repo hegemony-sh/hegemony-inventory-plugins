@@ -33,7 +33,8 @@ def client(token: str = TOKEN) -> httpx.Client:
     )
 
 
-def create(api: httpx.Client, path: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+def create(api: httpx.Client, path: str, payload: Mapping[str, Any] | list) -> Any:
+    """POST ``payload``: one object, or a list of them, which Nautobot creates in bulk."""
     response = api.post(path, json=payload)
     if response.status_code >= 400:
         raise AssertionError(f"POST {path}: {response.status_code} {response.text[:2000]}")
@@ -49,13 +50,13 @@ def find(api: httpx.Client, path: str, **filters: str) -> dict[str, Any]:
     return results[0]
 
 
-def delete_all(api: httpx.Client, path: str, ids: Iterable[str]) -> None:
-    body = [{"id": i} for i in ids]
-    if not body:
-        return
-    response = api.request("DELETE", path, json=body)
-    if response.status_code >= 400:
-        raise AssertionError(f"DELETE {path}: {response.status_code} {response.text[:2000]}")
+def delete_all(api: httpx.Client, path: str, ids: Iterable[str], *, chunk: int = 500) -> None:
+    ids = list(ids)
+    for start in range(0, len(ids), chunk):
+        body = [{"id": i} for i in ids[start : start + chunk]]
+        response = api.request("DELETE", path, json=body)
+        if response.status_code >= 400:
+            raise AssertionError(f"DELETE {path}: {response.status_code} {response.text[:2000]}")
 
 
 @dataclass
