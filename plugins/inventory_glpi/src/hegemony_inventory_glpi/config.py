@@ -8,11 +8,18 @@
 from __future__ import annotations
 
 import ast
+import logging
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator, model_validator
 
 from hegemony_inventory_sdk import MaintenanceState
+
+logger = logging.getLogger(__name__)
+
+#: Accepted by GLPI provider 0.9.0 and 0.10.0 but never effective (see FIELD_MAP_KEYS).
+#: A stored config may still hold it, so it is dropped with a warning, not refused.
+_RETIRED_FIELD_MAP_KEY = "access_config.ssh.allow_legacy_ssh"
 
 # GLPI ships no statuses: an operator names their own (Setup > Dropdowns > Status of
 # items). These are the names most installs use, compared in lower case. "Gone or
@@ -34,7 +41,7 @@ DEFAULT_STATUS_MAP = {
 #: device's stored attributes. Core GLPI has no custom fields, so none is set by
 #: default. ``access_config.ssh.allow_legacy_ssh`` is not one: GLPI sends its flags as
 #: the numbers 0 and 1, and the platform takes that flag only as a boolean, so a mapped
-#: path would leave it unset on every device.
+#: path would leave it unset on every device. It is dropped with a warning.
 FIELD_MAP_KEYS = frozenset(
     {
         "access_config.ssh.username_ref",
@@ -215,8 +222,8 @@ class GlpiProviderConfig(BaseModel):
         description=(
             "Paths into a device's stored attributes holding credential references. Core "
             "GLPI has no custom fields, so none is set by default. allow_legacy_ssh cannot "
-            "be mapped (GLPI sends 0 or 1, the flag needs a boolean): set it in "
-            "default_access_config."
+            "be mapped (GLPI sends 0 or 1, the flag needs a boolean) and is dropped: set "
+            "it in default_access_config."
         ),
     )
     default_access_config: dict[str, Any] = Field(default_factory=dict)
@@ -282,12 +289,15 @@ class GlpiProviderConfig(BaseModel):
             stripped_key, stripped_path = str(key).strip(), str(path).strip()
             if not stripped_key or not stripped_path:
                 continue
-            if stripped_key == "access_config.ssh.allow_legacy_ssh":
-                raise ValueError(
-                    "field_map cannot set access_config.ssh.allow_legacy_ssh: GLPI sends "
-                    "its flags as 0 or 1 and the flag needs a boolean; set it in "
-                    "default_access_config"
+            if stripped_key == _RETIRED_FIELD_MAP_KEY:
+                # Refusing it would stop a provider saved under 0.9.0 or 0.10.0 from
+                # loading; it never took effect, so dropping it changes no device.
+                logger.warning(
+                    "GLPI field_map entry %s ignored: GLPI sends its flags as 0 or 1 and "
+                    "the flag needs a boolean; set it in default_access_config",
+                    _RETIRED_FIELD_MAP_KEY,
                 )
+                continue
             if stripped_key not in FIELD_MAP_KEYS:
                 raise ValueError(f"field_map has unknown key: {stripped_key}")
             normalized[stripped_key] = stripped_path

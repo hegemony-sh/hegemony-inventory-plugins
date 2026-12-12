@@ -283,20 +283,26 @@ def test_bad_config_is_refused(config):
         GlpiProviderConfig.model_validate(config)
 
 
-def test_the_legacy_ssh_flag_cannot_be_mapped_to_a_glpi_attribute():
+def test_the_legacy_ssh_flag_cannot_be_mapped_to_a_glpi_attribute(caplog):
     """GLPI sends its flags as 0 or 1; the platform takes this flag only as a boolean.
 
     A mapped path would leave the flag unset on every device while the configuration
-    said otherwise, so the mapping is refused and points to default_access_config.
+    said otherwise. Versions 0.9.0 and 0.10.0 accepted the mapping, so a stored config
+    holding it must still load: the entry is dropped with a warning naming
+    default_access_config, and the rest of the field_map is kept.
     """
-    with pytest.raises(ValidationError, match="default_access_config"):
-        GlpiProviderConfig.model_validate(
-            {
-                "url": URL,
-                "token_ref": TOKEN_REF,
-                "field_map": {"access_config.ssh.allow_legacy_ssh": "is_dynamic"},
-            }
-        )
+    stored = GlpiProviderConfig.model_validate(
+        {
+            "url": URL,
+            "token_ref": TOKEN_REF,
+            "field_map": {
+                "access_config.ssh.allow_legacy_ssh": "is_dynamic",
+                "access_config.ssh.username_ref": "contact",
+            },
+        }
+    )
+    assert stored.field_map == {"access_config.ssh.username_ref": "contact"}
+    assert "default_access_config" in caplog.text
     config = GlpiProviderConfig.model_validate(
         {
             "url": URL,
