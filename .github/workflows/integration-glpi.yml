@@ -9,7 +9,9 @@ name: Integration (GLPI)
 # official images with MariaDB beside it. It needs no secret, so a fork's pull request
 # runs it like any other. scripts/run_glpi_integration.py does the work, the same
 # script `task test:integration:glpi` runs locally, and runs the shared provider
-# contract (tests/integration/test_glpi_contract.py).
+# contract (tests/integration/test_glpi_contract.py) and the large-data tests
+# (tests/integration/test_glpi_large.py). GLPI runs in a time zone off UTC by a
+# fraction of an hour, so delta reads are checked against a date_mod that is not UTC.
 #
 # The pinned versions run on pushes to `main` and pull requests that touch the
 # GLPI provider, the SDK or the contract (the paths below), nightly and by hand. When GLPI ships a new
@@ -24,6 +26,7 @@ on:
       - "tests/contract/**"
       - "tests/integration/glpi_seed.py"
       - "tests/integration/test_glpi_contract.py"
+      - "tests/integration/test_glpi_large.py"
       - "tests/integration/__init__.py"
       - "tests/integration/conftest.py"
       - "tests/inventory_fakes.py"
@@ -39,6 +42,7 @@ on:
       - "tests/contract/**"
       - "tests/integration/glpi_seed.py"
       - "tests/integration/test_glpi_contract.py"
+      - "tests/integration/test_glpi_large.py"
       - "tests/integration/__init__.py"
       - "tests/integration/conftest.py"
       - "tests/inventory_fakes.py"
@@ -80,6 +84,8 @@ jobs:
         glpi: ["10.0.28", "11.0.14", "12.0.3"]
     env:
       UV_PYTHON: "3.14"
+      # A pull request seeds 500 network devices, `main` and the nightly run 2,000.
+      GLPI_LARGE_DEVICES: ${{ github.event_name == 'pull_request' && '500' || '2000' }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
@@ -104,3 +110,4 @@ jobs:
         run: >-
           uv run python scripts/run_glpi_integration.py
           --glpi-image "ghcr.io/glpi-project/glpi:$GLPI_VERSION"
+          --php-timezone Asia/Kathmandu
