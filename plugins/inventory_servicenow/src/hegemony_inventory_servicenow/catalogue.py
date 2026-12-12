@@ -23,6 +23,13 @@ ServiceNow writes "" for "none"; the provider reads that as no value.
 switches and firewalls as well; ``class`` names each record's own class.
 
 **Edges cite sys_ids**, which are also the external ids.
+
+**A reference to "any CI" is split by the CI's class.** A network adapter's ``cmdb_ci``
+can name a router, a server or anything else, and an edge names one family. The read
+asks for the referenced CI's class too (``cmdb_ci.sys_class_name``, a dot-walk), the
+provider asks ServiceNow which family's table holds that class, and the sys_id lands
+under ``_ci.<family>``, so each edge names one family. A CI of a class no family reads
+has no edge.
 """
 
 from __future__ import annotations
@@ -49,6 +56,10 @@ ID_PREFIX = "servicenow."
 DISPLAY = "_display"
 #: The column every record is stamped with when saved, and the delta marker.
 UPDATED = "sys_updated_on"
+#: The column naming a record's own class (a table name).
+CLASS = "sys_class_name"
+#: Where the provider puts a CI reference split by class: ``_ci.<family name>``.
+CI_LINKS = "_ci"
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +113,10 @@ class ServiceNowObjectType:
     binding: ProjectionBinding | None = None
     #: Encoded-query conditions always applied to this family's reads.
     base_query: tuple[str, ...] = ()
+    #: A reference column naming a CI of any class, split by class into ``_ci``.
+    ci_reference: str | None = None
+    #: The families (names without the prefix) such a reference may become an edge to.
+    ci_targets: tuple[str, ...] = ()
 
     @property
     def id(self) -> str:
@@ -111,6 +126,13 @@ class ServiceNowObjectType:
     def columns_read(self) -> frozenset[str]:
         """Every column a read asks for: the ones filters may name."""
         return frozenset({"sys_id", UPDATED}) | {attr.column for attr in self.attributes.values()}
+
+    @property
+    def fields_read(self) -> frozenset[str]:
+        """Every field a read asks for: the columns, and the referenced CI's class."""
+        if self.ci_reference is None:
+            return self.columns_read
+        return self.columns_read | {f"{self.ci_reference}.{CLASS}"}
 
     @property
     def mapping(self) -> ObjectFieldMapping:
@@ -198,7 +220,7 @@ LOCATION_BINDING = ProjectionBinding(
 _CI: Mapping[str, Attr] = MappingProxyType(
     {
         "name": _value("name"),
-        "class": _label("sys_class_name"),
+        "class": _label(CLASS),
         "status": _label("install_status"),
         "operational_status": _label("operational_status"),
         "location": _label("location"),
@@ -296,7 +318,8 @@ OBJECT_TYPES: tuple[ServiceNowObjectType, ...] = (
         display_name="Network Adapter",
         plural="Network Adapters",
         description=(
-            "Network adapters, with the CI each belongs to (ci) and its sys_id (ci_sys_id)."
+            "Network adapters, with the CI each belongs to (ci) and its sys_id (ci_sys_id), "
+            "and an edge to that CI when it is network gear or a server."
         ),
         columns=("name", "ci", "mac_address", "ip_address"),
         search_fields=("name", "mac_address", "ip_address"),
@@ -310,7 +333,14 @@ OBJECT_TYPES: tuple[ServiceNowObjectType, ...] = (
             "ip_default_gateway": _value("ip_default_gateway"),
             "dhcp_enabled": _value("dhcp_enabled"),
         },
-        relationships=(_rel("location", "location", "location"),),
+        relationships=(
+            _rel("location", "location", "location"),
+            # cmdb_ci names a CI of any class: one edge per family it can be.
+            _rel("network_gear", "network_gear", f"{CI_LINKS}.network_gear"),
+            _rel("server", "server", f"{CI_LINKS}.server"),
+        ),
+        ci_reference="cmdb_ci",
+        ci_targets=("network_gear", "server"),
     ),
     ServiceNowObjectType(
         name="ip_address",
@@ -390,7 +420,7 @@ OBJECT_TYPES: tuple[ServiceNowObjectType, ...] = (
         attributes={
             "name": _value("name"),
             "display_name": _value("display_name"),
-            "class": _label("sys_class_name"),
+            "class": _label(CLASS),
             "manufacturer": _label("manufacturer"),
             "model_number": _value("model_number"),
             "status": _label("status"),

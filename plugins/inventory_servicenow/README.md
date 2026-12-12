@@ -88,7 +88,7 @@ automatically when the object-type editor loads and before every sync.
 | `servicenow.network_gear` | `cmdb_ci_netgear`, with routers, switches and firewalls | platform **devices** |
 | `servicenow.location` | `cmn_location` | platform **sites**, nested by their parent |
 | `servicenow.server` | `cmdb_ci_server`, with its Linux, Windows and other children | objects |
-| `servicenow.network_adapter` | `cmdb_ci_network_adapter` | objects |
+| `servicenow.network_adapter` | `cmdb_ci_network_adapter` | objects, with an edge to the network gear or server each belongs to |
 | `servicenow.ip_address` | `cmdb_ci_ip_address` | objects, with a `nic` edge to their adapter |
 | `servicenow.ip_network` | `cmdb_ci_ip_network` | objects, with a `router` edge |
 | `servicenow.company` | `core_company` | objects: manufacturers, vendors, customers |
@@ -109,6 +109,14 @@ an empty string for "none"; such a column is read as empty, and no edge is made.
 **A table includes its child classes.** `cmdb_ci_netgear` answers with routers,
 switches, firewalls and every other kind of network gear; `class` says which each is,
 and the link back to ServiceNow opens the record's own class form.
+
+**A network adapter's CI.** An adapter's `cmdb_ci` can name a CI of any class, and an
+edge names one family, so the edge depends on that CI's class: a `network_gear` edge
+when the class is network gear or below it (a router, a switch), a `server` edge when it
+is a server or below it. A CI of any other class, such as a desktop computer, gives no
+edge; `ci` and `ci_sys_id` still name it. The class is read with the adapter, and which
+family holds it is asked of ServiceNow once per class in each read: at most one small
+request to each of `cmdb_ci_netgear` and `cmdb_ci_server` for a class that is neither.
 
 ### Devices
 
@@ -187,6 +195,12 @@ and the next read asks only for records changed at or after it, less
 transaction that committed after the previous read. A delta read cannot see a deletion;
 the platform's scheduled full sync does.
 
+What else a delta read misses until the next full sync:
+
+- An adapter's edge to its CI follows the CI's class. A CI moved to a class in another
+  family (a switch reclassified as a server) keeps the old edge on its adapters until
+  the adapter itself changes.
+
 **Paging.** Pages are keyed by sys_id: each asks for the records after the last sys_id
 read, so a record created or deleted during a read never hides a live one. A page can
 come back short when ACLs hide records in it; the read goes on while `X-Total-Count`
@@ -206,8 +220,6 @@ provider.
 
 ## Not yet
 
-- A network adapter keeps the CI it belongs to as `ci` and `ci_sys_id`, but has no edge
-  to it: that CI can be of any class, and an edge names one family.
 - CI relationships (`cmdb_rel_ci`), VLANs, racks and other CI classes are not offered.
 - No domain separation handling: the provider reads in the user's own domain.
 

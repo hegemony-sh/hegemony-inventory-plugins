@@ -245,6 +245,19 @@ class TestServiceNowProviderContract(InventoryProviderContract):
             seeded.devices["hgm-edge-rtr-1"]
         )
 
+    async def test_an_adapter_has_an_edge_to_its_device(self, seeded):
+        """cmdb_ci names a CI of any class; a router's and a switch's land on network gear."""
+        provider = servicenow_provider(seeded)
+        adapters = await provider.list_objects(ADAPTERS, context=context(provider, "preview"))
+        owners = {name: owner for name, owner, _, _ in seed.ADAPTERS}
+        assert {o.name for o in adapters} == set(owners)
+        for adapter in adapters:
+            edges = {(e.rel, e.target_object_type) for e in adapter.relationships}
+            assert ("server", "servicenow.server") not in edges
+            [edge] = [e for e in adapter.relationships if e.rel == "network_gear"]
+            assert edge.target_object_type == DEVICES
+            assert edge.target_external_id == seeded.devices[owners[adapter.name]]
+
     async def test_pages_read_everything_once(self, seeded):
         """Keyed paging, seven at a time."""
         provider = servicenow_provider(seeded, page_size=7)

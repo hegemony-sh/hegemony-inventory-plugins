@@ -40,6 +40,7 @@ from hegemony_inventory_servicenow.bindings import bindings_for
 from hegemony_inventory_servicenow.catalogue import (
     ALL_OBJECT_TYPE_IDS,
     BY_ID,
+    CI_LINKS,
     DISPLAY,
     ID_PREFIX,
     object_type_specs,
@@ -62,6 +63,21 @@ PASSWORD = "servicenow-password-0123456789"
 BASIC = "Basic " + base64.b64encode(f"{USERNAME}:{PASSWORD}".encode()).decode()
 GEAR = f"{ID_PREFIX}network_gear"
 LOCATION = f"{ID_PREFIX}location"
+SERVER = f"{ID_PREFIX}server"
+ADAPTER = f"{ID_PREFIX}network_adapter"
+#: Each class's parent class, as an instance's class hierarchy has it (for INSTANCEOF).
+SUPER_CLASS = {
+    "cmdb_ci_ip_router": "cmdb_ci_netgear",
+    "cmdb_ci_ip_switch": "cmdb_ci_netgear",
+    "cmdb_ci_netgear": "cmdb_ci_hardware",
+    "cmdb_ci_linux_server": "cmdb_ci_server",
+    "cmdb_ci_server": "cmdb_ci_computer",
+    "cmdb_ci_computer": "cmdb_ci_hardware",
+    "cmdb_ci_hardware": "cmdb_ci",
+    "cmdb_ci_rack": "cmdb_ci",
+    "cmdb_ci_appl": "cmdb_ci",
+    "cmdb_ci_network_adapter": "cmdb_ci",
+}
 
 
 def _sid(n: int) -> str:
@@ -111,7 +127,16 @@ def _gear(n: int, **overrides: Any) -> dict[str, Any]:
     return row
 
 
-_CONDITION = re.compile(r"^([a-z_]+)(>=|=|>|STARTSWITH|ENDSWITH|LIKE|IN)(.*)$")
+_CONDITION = re.compile(r"^([a-z_.]+)(>=|=|>|STARTSWITH|ENDSWITH|LIKE|INSTANCEOF|IN)(.*)$")
+
+
+def _instance_of(class_name: str, table: str) -> bool:
+    current: str | None = class_name
+    while current:
+        if current == table:
+            return True
+        current = SUPER_CLASS.get(current)
+    return False
 
 
 def _matches(row: dict[str, Any], condition: str) -> bool:
@@ -133,7 +158,22 @@ def _matches(row: dict[str, Any], condition: str) -> bool:
         return value.casefold().endswith(wanted.casefold())
     if operator == "LIKE":
         return wanted.casefold() in value.casefold()
+    if operator == "INSTANCEOF":
+        return _instance_of(value, wanted)
     return value in wanted.split(",")
+
+
+def _matches_query(row: dict[str, Any], query: str) -> bool:
+    """An encoded query: ``^`` is AND, and ``^OR`` joins a condition to the one before."""
+    groups: list[list[str]] = []
+    for condition in query.split("^"):
+        if not condition or condition.startswith("ORDERBY"):
+            continue
+        if condition.startswith("OR") and groups:
+            groups[-1].append(condition.removeprefix("OR"))
+        else:
+            groups.append([condition])
+    return all(any(_matches(row, c) for c in group) for group in groups)
 
 
 class MockTable:
@@ -176,8 +216,7 @@ class MockTable:
         query = params.get("sysparm_query", "")
         if self.on_query is not None:
             self.on_query(query)
-        conditions = [c for c in query.split("^") if c and not c.startswith("ORDERBY")]
-        rows = [r for r in self.tables[table] if all(_matches(r, c) for c in conditions)]
+        rows = [r for r in self.tables[table] if _matches_query(r, query)]
         if self.sort:
             rows.sort(key=lambda r: r["sys_id"])
         offset = int(params.get("sysparm_offset", "0"))
@@ -232,7 +271,14 @@ def test_relationships_point_at_catalogued_families_and_read_columns():
     for family in BY_ID.values():
         for relationship in family.mapping.relationships:
             assert relationship.target_object_type in BY_ID, (family.id, relationship)
-            assert relationship.source in family.columns_read, (family.id, relationship)
+            if relationship.source.startswith(f"{CI_LINKS}."):
+                # A CI reference split by class: one edge per family it may name.
+                assert family.ci_reference in family.columns_read, (family.id, relationship)
+                target = relationship.source.removeprefix(f"{CI_LINKS}.")
+                assert target in family.ci_targets, (family.id, relationship)
+                assert relationship.target_object_type == ID_PREFIX + target
+            else:
+                assert relationship.source in family.columns_read, (family.id, relationship)
 
 
 def test_every_attribute_path_reads_a_column_the_family_asks_for():
@@ -692,6 +738,89 @@ async def test_get_object_reads_one_record_through_the_filters(servicenow):
         with pytest.raises(InventoryProviderError) as raised:
             await provider.get_object(GEAR, missing, context=_ctx())
         assert raised.value.envelope.code == ProviderErrorCode.NOT_FOUND
+
+
+def _adapter(n: int, ci: int | None, ci_class: str, **overrides: Any) -> dict[str, Any]:
+    """A network adapter on CI ``ci`` (none when ``None``) of class ``ci_class``."""
+    row: dict[str, Any] = {
+        "sys_id": _sid(n),
+        "name": f"nic-{n}",
+        "sys_class_name": ("cmdb_ci_network_adapter", "Network Adapter"),
+        "cmdb_ci": (_sid(ci), f"ci-{ci}") if ci is not None else ("", ""),
+        "cmdb_ci.sys_class_name": (ci_class, ci_class) if ci is not None else ("", ""),
+        "sys_updated_on": "2026-12-01 10:00:00",
+    }
+    row.update(overrides)
+    return row
+
+
+def _ci_edges(obj: Any) -> dict[str, tuple[str, str]]:
+    return {
+        e.rel: (e.target_object_type, e.target_external_id)
+        for e in obj.relationships
+        if e.rel in ("network_gear", "server")
+    }
+
+
+async def test_an_adapter_has_an_edge_to_its_ci_in_the_family_its_class_is_in(servicenow):
+    servicenow.tables["cmdb_ci_netgear"] = [_gear(1), _gear(2, sys_class_name="cmdb_ci_netgear")]
+    servicenow.tables["cmdb_ci_server"] = [
+        _gear(3, sys_class_name=("cmdb_ci_linux_server", "Linux Server"))
+    ]
+    servicenow.tables["cmdb_ci_network_adapter"] = [
+        _adapter(10, 1, "cmdb_ci_ip_router"),
+        _adapter(11, 3, "cmdb_ci_linux_server"),
+        _adapter(12, 2, "cmdb_ci_netgear"),
+        # A PC is in neither family's table, and an adapter on no CI has nothing to link.
+        _adapter(13, 4, "cmdb_ci_computer"),
+        _adapter(14, None, ""),
+        _adapter(15, 5, "cmdb_ci_ip_router"),
+    ]
+    found = await _provider().list_objects(ADAPTER, context=_ctx())
+    assert [_ci_edges(o) for o in found] == [
+        {"network_gear": (GEAR, _sid(1))},
+        {"server": (SERVER, _sid(3))},
+        {"network_gear": (GEAR, _sid(2))},
+        {},
+        {},
+        {"network_gear": (GEAR, _sid(5))},
+    ]
+    assert found[0].attributes["ci_sys_id"] == _sid(1)
+    [listing] = [r for r in servicenow.requests if "network_adapter" in r.url.path]
+    assert "cmdb_ci.sys_class_name" in listing.url.params["sysparm_fields"].split(",")
+    # One question per class and table, for the whole read; a class named like its
+    # family's table needs none.
+    probes = sorted(
+        (r.url.path.rsplit("/", 1)[1], r.url.params["sysparm_query"])
+        for r in servicenow.requests
+        if "network_adapter" not in r.url.path
+    )
+    assert probes == [
+        ("cmdb_ci_netgear", "sys_class_name=cmdb_ci_computer"),
+        ("cmdb_ci_netgear", "sys_class_name=cmdb_ci_ip_router"),
+        ("cmdb_ci_netgear", "sys_class_name=cmdb_ci_linux_server"),
+        ("cmdb_ci_server", "sys_class_name=cmdb_ci_computer"),
+        ("cmdb_ci_server", "sys_class_name=cmdb_ci_linux_server"),
+    ]
+
+
+async def test_a_class_the_acls_hide_entirely_still_finds_its_family(servicenow):
+    """X-Total-Count counts records before ACLs, so hidden ones still say where a class is."""
+    servicenow.tables["cmdb_ci_netgear"] = [_gear(1)]
+    servicenow.tables["cmdb_ci_server"] = []
+    servicenow.tables["cmdb_ci_network_adapter"] = [_adapter(10, 1, "cmdb_ci_ip_router")]
+    servicenow.hidden = {_sid(1)}
+    obj = await _provider().get_object(ADAPTER, _sid(10), context=_ctx())
+    assert _ci_edges(obj) == {"network_gear": (GEAR, _sid(1))}
+
+
+async def test_an_unusable_class_name_is_never_sent(servicenow):
+    servicenow.tables["cmdb_ci_netgear"] = []
+    servicenow.tables["cmdb_ci_server"] = []
+    servicenow.tables["cmdb_ci_network_adapter"] = [_adapter(10, 1, "x^NQname=y")]
+    [obj] = await _provider().list_objects(ADAPTER, context=_ctx())
+    assert _ci_edges(obj) == {}
+    assert len(servicenow.requests) == 1
 
 
 def test_an_unknown_family_is_refused():

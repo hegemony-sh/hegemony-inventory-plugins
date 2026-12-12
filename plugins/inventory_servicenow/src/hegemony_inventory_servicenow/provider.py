@@ -25,6 +25,12 @@ empty entirely is asked for again under the same key, four times as wide, up to
 ``YYYY-MM-DD HH:MM:SS``, which sorts as text in time order, and an encoded query reads a
 date in UTC. It is each record's marker, and a delta read asks for records at or after
 the marker the platform hands back, less ``delta_grace_seconds``.
+
+**A CI of any class.** A reference such as a network adapter's ``cmdb_ci`` is read with
+the referenced CI's class (a dot-walk). Which family a class belongs to is asked of
+ServiceNow once per class and read: the family's table is queried for one record of that
+class, and ``X-Total-Count`` (counted before ACLs) says whether the table holds it. The
+families' tables hold no class in common, so at most one answers.
 """
 
 from __future__ import annotations
@@ -34,7 +40,7 @@ import builtins
 import re
 from collections.abc import AsyncGenerator, AsyncIterator, Iterable, Mapping
 from contextlib import aclosing, asynccontextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from time import monotonic
 from typing import Any, cast
@@ -66,8 +72,11 @@ from .bindings import bindings_for
 from .catalogue import (
     ALL_OBJECT_TYPE_IDS,
     BY_ID,
+    CI_LINKS,
+    CLASS,
     DEVICE_TYPE_ID,
     DISPLAY,
+    ID_PREFIX,
     OBJECT_TYPES,
     UPDATED,
     ServiceNowObjectType,
@@ -159,6 +168,8 @@ class _Reader:
     client: httpx.AsyncClient
     headers: Mapping[str, str]
     secrets: tuple[str | None, ...]
+    #: Whether a family's table holds a class, by (table, class), for this operation.
+    holds: dict[tuple[str, str], bool] = field(default_factory=dict)
 
     async def get(self, path: str, operation: str) -> HttpResponse:
         return await self.http.request(
@@ -360,7 +371,7 @@ class ServiceNowInventoryProvider(InventoryProvider):
     ) -> str:
         params = {
             "sysparm_query": "^".join([*conditions, "ORDERBYsys_id"]),
-            "sysparm_fields": ",".join(sorted(family.columns_read)),
+            "sysparm_fields": ",".join(sorted(family.fields_read)),
             "sysparm_display_value": "all",
             "sysparm_exclude_reference_link": "true",
             "sysparm_limit": size,
@@ -486,7 +497,7 @@ class ServiceNowInventoryProvider(InventoryProvider):
             pages = self._pages(reader, family, conditions, context.operation, size=size)
             async with aclosing(pages):
                 async for rows in pages:
-                    items.extend(self._describe(family, row) for row in rows)
+                    items.extend(await self._describe_page(reader, family, rows, context.operation))
                     if limit is not None and len(items) >= limit:
                         return items[:limit]
         return items
@@ -507,7 +518,7 @@ class ServiceNowInventoryProvider(InventoryProvider):
             pages = self._pages(reader, family, conditions, context.operation)
             async with aclosing(pages):
                 async for rows in pages:
-                    yield [self._describe(family, row) for row in rows]
+                    yield await self._describe_page(reader, family, rows, context.operation)
 
     async def get_object(
         self, object_type: str, external_id: str, *, context: ProviderCallContext
@@ -529,10 +540,11 @@ class ServiceNowInventoryProvider(InventoryProvider):
             response = await reader.get(
                 self._list_path(family, conditions, size=1), context.operation
             )
-        rows = self._rows(response.data, context.operation, 1)
-        if not rows or rows[0]["sys_id"] != identifier:
-            raise self._not_found(object_type, identifier, context.operation)
-        return self._describe(family, rows[0])
+            rows = self._rows(response.data, context.operation, 1)
+            if not rows or rows[0]["sys_id"] != identifier:
+                raise self._not_found(object_type, identifier, context.operation)
+            [described] = await self._describe_page(reader, family, rows, context.operation)
+        return described
 
     def _not_found(
         self, object_type: str, identifier: str, operation: str
@@ -542,6 +554,64 @@ class ServiceNowInventoryProvider(InventoryProvider):
             f"ServiceNow {object_type} {identifier!r} was not found within this provider's filters",
             operation,
         )
+
+    async def _holds(self, reader: _Reader, table: str, class_name: str, operation: str) -> bool:
+        """Whether ``table`` holds records of ``class_name``: it is that class or below it.
+
+        Asked once per operation: one record of the class, and ``X-Total-Count``, which
+        counts the records the query matches before ACLs, says whether there are any.
+        """
+        if class_name == table:
+            return True
+        key = (table, class_name)
+        if key not in reader.holds:
+            path = f"{_TABLE}/{table}?" + urlencode(
+                {
+                    "sysparm_query": f"{CLASS}={class_name}",
+                    "sysparm_fields": "sys_id",
+                    "sysparm_limit": 1,
+                }
+            )
+            response = await reader.get(path, operation)
+            total = _total(response.headers.get("x-total-count"))
+            reader.holds[key] = (
+                bool(total) if total is not None else bool(self._rows(response.data, operation, 1))
+            )
+        return reader.holds[key]
+
+    async def _family_of_class(
+        self,
+        reader: _Reader,
+        class_name: Any,
+        candidates: Iterable[ServiceNowObjectType],
+        operation: str,
+    ) -> ServiceNowObjectType | None:
+        """The family among ``candidates`` whose table holds ``class_name``, if any."""
+        if not isinstance(class_name, str) or not _TABLE_NAME.match(class_name):
+            return None
+        for candidate in candidates:
+            if await self._holds(reader, candidate.table, class_name, operation):
+                return candidate
+        return None
+
+    async def _describe_page(
+        self,
+        reader: _Reader,
+        family: ServiceNowObjectType,
+        rows: builtins.list[dict[str, Any]],
+        operation: str,
+    ) -> builtins.list[ObjectDescriptor]:
+        """A page of records as descriptors, with each CI reference split by class."""
+        if family.ci_reference is not None:
+            column = family.ci_reference
+            targets = [BY_ID[ID_PREFIX + name] for name in family.ci_targets]
+            for row in rows:
+                target = row.get(column)
+                found = await self._family_of_class(
+                    reader, row.get(f"{column}.{CLASS}"), targets, operation
+                )
+                row[CI_LINKS] = {found.name: target} if found and target else {}
+        return [self._describe(family, row) for row in rows]
 
     def _describe(
         self, family: ServiceNowObjectType, record: Mapping[str, Any]
