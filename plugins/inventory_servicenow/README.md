@@ -236,9 +236,11 @@ What else a delta read misses until the next full sync:
   relationships changed since the marker (whatever their child is now) and reads their
   parents again, each with the newest such change as its marker, so the next delta read
   starts past it. With `ci_relationships`, no CI's marker is later than the moment
-  the read started (the instance's own clock, from its `Date` header), so a
-  relationship saved during a read, after its parent was read, is still ahead of the
-  next delta. A deleted one leaves nothing to find, and its edge stays until the next full sync (or until the
+  the read's first request reached the instance (its own clock: the answer's `Date`
+  header less the time the request took), so a relationship saved during a read,
+  after its parent was read, is still ahead of the next delta. An answer with no
+  readable `Date` header gives the CIs no marker, and the next delta starts where
+  this one did. A deleted one leaves nothing to find, and its edge stays until the next full sync (or until the
   parent is read again for another reason). Each delta read of a CI family makes that
   one extra read of `cmdb_rel_ci`.
 - An edge to a CI of any class (an adapter's CI, a relationship's child) names the

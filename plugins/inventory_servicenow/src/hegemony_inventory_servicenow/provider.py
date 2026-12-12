@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import base64
 import builtins
+import math
 import re
 import unicodedata
 from collections.abc import AsyncGenerator, AsyncIterator, Iterable, Mapping
@@ -126,10 +127,14 @@ def _rel_name(type_label: Any) -> str | None:
     return name or None
 
 
-def _http_date(headers: Mapping[str, str]) -> str | None:
-    """A response's ``Date`` header as a ``YYYY-MM-DD HH:MM:SS`` time in UTC, or ``None``.
+def _started(headers: Mapping[str, str], elapsed: float) -> str | None:
+    """The instance's time when a request reached it, at the latest, as
+    ``YYYY-MM-DD HH:MM:SS`` in UTC; ``None`` without a readable ``Date`` header.
 
-    It is the instance's own clock, the one that stamps ``sys_updated_on``.
+    ``Date`` is the instance's own clock, the one that stamps ``sys_updated_on``, read
+    when it answered. The request reached it no more than ``elapsed`` seconds earlier,
+    and ``Date`` drops the fraction of its second: so the request reached it no later
+    than ``Date`` less ``elapsed`` rounded up, less one more second.
     """
     value = headers.get("date")
     if not value:
@@ -140,6 +145,7 @@ def _http_date(headers: Mapping[str, str]) -> str | None:
         return None
     if moment.tzinfo is None:
         return None
+    moment -= timedelta(seconds=math.ceil(max(elapsed, 0.0)) + 1)
     return moment.astimezone(UTC).strftime(_STAMP_FORMAT)
 
 
@@ -222,10 +228,12 @@ class _Reader:
     secrets: tuple[str | None, ...]
     #: Whether a family's table holds a class, by (table, class), for this operation.
     holds: dict[tuple[str, str], bool] = field(default_factory=dict)
-    #: ServiceNow's clock at this operation's first answer (``started``), in UTC.
+    #: ServiceNow's clock no later than this operation's first request reached it
+    #: (``started``), in UTC; see :func:`_started`.
     clock: dict[str, str] = field(default_factory=dict)
 
     async def get(self, path: str, operation: str) -> HttpResponse:
+        sent = monotonic()
         response = await self.http.request(
             path,
             operation,
@@ -234,8 +242,10 @@ class _Reader:
             send_token=False,
             secrets=self.secrets,
         )
-        if "started" not in self.clock and (started := _http_date(response.headers)):
-            self.clock["started"] = started
+        if "first" not in self.clock:
+            self.clock["first"] = path
+            if started := _started(response.headers, monotonic() - sent):
+                self.clock["started"] = started
         return response
 
 
@@ -774,10 +784,13 @@ class ServiceNowInventoryProvider(InventoryProvider):
 
         ``changed`` is a later marker for a CI whose relationships changed after it did.
 
-        With ``ci_relationships``, no CI's marker is later than the moment the read
-        started. A relationship saved during the read, after its parent was read, does
-        not move the parent's ``sys_updated_on``; were a CI saved later still handed
-        back as the marker, the next delta would start past that relationship.
+        With ``ci_relationships``, no CI's marker is later than the moment the read's
+        first request reached ServiceNow, before any relationship was read. A
+        relationship saved during the read, after its parent was read, does not move the
+        parent's ``sys_updated_on``; were a CI saved later still handed back as the
+        marker, the next delta would start past that relationship. Without that moment
+        (no readable ``Date`` header) no CI carries a marker, and the platform's marker
+        stays where it was.
         """
         if family.ci_reference is not None:
             column = family.ci_reference
@@ -792,7 +805,9 @@ class ServiceNowInventoryProvider(InventoryProvider):
             reader, family, [row["sys_id"] for row in rows], operation
         )
         changed = changed or {}
-        cap = reader.clock.get("started") if self.config.ci_relationships and family.ci else None
+        capped = bool(self.config.ci_relationships and family.ci)
+        # "" caps every marker away: no moment to cap at, so no marker at all.
+        cap = reader.clock.get("started", "") if capped else None
         return [
             self._describe(
                 family, row, edges.get(row["sys_id"], ()), changed.get(row["sys_id"]), cap
@@ -830,7 +845,7 @@ class ServiceNowInventoryProvider(InventoryProvider):
         if later and (marker is None or later > marker):
             marker = later
         if marker is not None and cap is not None and marker > cap:
-            marker = cap
+            marker = cap or None
         if marker is not None:
             descriptor = replace(
                 descriptor, source_version={**descriptor.source_version, "marker": marker}

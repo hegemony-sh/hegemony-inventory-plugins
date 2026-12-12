@@ -1127,6 +1127,8 @@ async def test_a_relationship_change_moves_its_parents_marker_past_it(servicenow
         # Older than the CI itself: the CI's own time stays its marker.
         _relation(3, 2, 3, "cmdb_ci_linux_server", DEPENDS_ON, updated=since),
     ]
+    # The read starts after every change here, so no marker is capped.
+    servicenow.date = "Wed, 02 Dec 2026 12:00:00 GMT"
     provider = _provider({**RELATED, "delta_grace_seconds": 0})
     found = await provider.list_objects(GEAR, context=_ctx(since=since))
     assert {o.name: o.source_version["marker"] for o in found} == {
@@ -1139,8 +1141,14 @@ async def test_a_relationship_change_moves_its_parents_marker_past_it(servicenow
 
 
 @pytest.mark.parametrize("since", [None, "2026-11-01 00:00:00"])
-async def test_with_relationships_no_marker_is_later_than_the_reads_start(servicenow, since):
-    """A relationship saved mid-read after its parent was read stays ahead of the marker."""
+async def test_with_relationships_no_marker_is_later_than_the_reads_start(
+    servicenow, monkeypatch, since
+):
+    """A relationship saved mid-read after its parent was read stays ahead of the marker.
+
+    The cap is when the first request reached ServiceNow: the ``Date`` of its answer,
+    less the 30 s it took, less the second ``Date`` drops.
+    """
     _related_cmdb(servicenow)
     servicenow.tables["cmdb_ci_netgear"] = [
         _gear(1, sys_updated_on="2026-12-01 09:00:00"),
@@ -1154,10 +1162,14 @@ async def test_with_relationships_no_marker_is_later_than_the_reads_start(servic
     for relation in servicenow.tables["cmdb_rel_ci"]:
         relation["sys_updated_on"] = "2026-10-01 00:00:00"
     servicenow.date = "Tue, 01 Dec 2026 10:00:00 GMT"
-    found = await _provider(RELATED).list_objects(GEAR, context=_ctx(since=since))
+    ticks = iter(float(n) * 30 for n in range(1000))
+    monkeypatch.setattr(provider_module, "monotonic", lambda: next(ticks))
+    found = await _provider({**RELATED, "delta_grace_seconds": 0}).list_objects(
+        GEAR, context=_ctx(since=since)
+    )
     assert {o.name: o.source_version["marker"] for o in found} == {
         "edge-1": "2026-12-01 09:00:00",
-        "edge-2": "2026-12-01 10:00:00",
+        "edge-2": "2026-12-01 09:59:29",
     }
     # Without relationships nothing is read but the CIs: their own times stand.
     found = await _provider().list_objects(GEAR, context=_ctx(since=since))
@@ -1165,12 +1177,15 @@ async def test_with_relationships_no_marker_is_later_than_the_reads_start(servic
 
 
 @pytest.mark.parametrize("date", [None, "", "not a date", "Tue, 01 Dec 2026 10:00:00"])
-async def test_without_a_readable_clock_markers_are_left_alone(servicenow, date):
+async def test_without_a_readable_clock_no_ci_carries_a_marker(servicenow, date):
+    """No moment to cap at: the platform's marker must stay where it was."""
     _related_cmdb(servicenow)
-    servicenow.tables["cmdb_ci_netgear"][1]["sys_updated_on"] = "2026-12-01 10:30:00"
     servicenow.date = date
     found = await _provider(RELATED).list_objects(GEAR, context=_ctx())
-    assert found[1].source_version["marker"] == "2026-12-01 10:30:00"
+    assert found and all("marker" not in o.source_version for o in found)
+    # Without relationships, nothing needs the clock.
+    found = await _provider().list_objects(GEAR, context=_ctx())
+    assert all("marker" in o.source_version for o in found)
 
 
 async def test_a_full_read_does_not_look_for_changed_relationships(servicenow):
