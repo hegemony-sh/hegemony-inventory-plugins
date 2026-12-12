@@ -11,13 +11,26 @@ name: Integration (GLPI)
 # script `task test:integration:glpi` runs locally, and runs the shared provider
 # contract (tests/integration/test_glpi_contract.py).
 #
-# The pinned versions run on every push to `main`, on pull requests that touch the
-# GLPI provider, the SDK or the contract, nightly and by hand. When GLPI ships a new
+# The pinned versions run on pushes to `main` and pull requests that touch the
+# GLPI provider, the SDK or the contract (the paths below), nightly and by hand. When GLPI ships a new
 # patch, update the pinned list.
 
 on:
   push:
     branches: [main]
+    paths:
+      - "packages/inventory_sdk/**"
+      - "plugins/inventory_glpi/**"
+      - "tests/contract/**"
+      - "tests/integration/glpi_seed.py"
+      - "tests/integration/test_glpi_contract.py"
+      - "tests/integration/__init__.py"
+      - "tests/integration/conftest.py"
+      - "tests/inventory_fakes.py"
+      - "scripts/run_glpi_integration.py"
+      - ".github/workflows/integration-glpi.yml"
+      - "pyproject.toml"
+      - "uv.lock"
   pull_request:
     branches: [main]
     paths:
@@ -26,6 +39,8 @@ on:
       - "tests/contract/**"
       - "tests/integration/glpi_seed.py"
       - "tests/integration/test_glpi_contract.py"
+      - "tests/integration/__init__.py"
+      - "tests/integration/conftest.py"
       - "tests/inventory_fakes.py"
       - "scripts/run_glpi_integration.py"
       - ".github/workflows/integration-glpi.yml"
@@ -39,7 +54,7 @@ permissions:
   contents: read
 
 concurrency:
-  # As in integration.yml: a newer commit supersedes a pull request's run; every
+  # As in integration-netbox.yml: a newer commit supersedes a pull request's run; every
   # other run is a result of its own.
   group: >-
     integration-glpi-${{ github.event_name == 'pull_request'

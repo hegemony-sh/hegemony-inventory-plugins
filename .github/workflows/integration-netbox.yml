@@ -3,7 +3,7 @@
 #
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-name: Integration
+name: Integration (NetBox)
 
 # The NetBox provider against a real NetBox of every minor version we support.
 # NetBox runs from a source checkout with PostgreSQL and Redis as service
@@ -13,8 +13,9 @@ name: Integration
 # Each job runs the shared provider contract (tests/integration/
 # test_netbox_contract.py) and the large-data tests (test_netbox_large.py).
 #
-# The pinned versions run on every push to `main`, on pull requests that touch
-# the NetBox provider, the SDK or these tests, nightly and by hand. The nightly
+# The pinned versions run on pushes to `main` and pull requests that touch the
+# NetBox provider, the SDK, the contract or these tests (the paths below; another
+# provider's change does not start it), nightly and by hand. The nightly
 # run also tries the newest NetBox release, so a release that breaks the
 # provider shows up before a user meets it; when it passes, add its minor
 # version to the pinned list.
@@ -22,16 +23,34 @@ name: Integration
 on:
   push:
     branches: [main]
+    paths:
+      - "packages/inventory_sdk/**"
+      - "plugins/inventory_netbox/**"
+      - "tests/contract/**"
+      - "tests/integration/netbox_seed.py"
+      - "tests/integration/test_netbox_contract.py"
+      - "tests/integration/test_netbox_large.py"
+      - "tests/integration/__init__.py"
+      - "tests/integration/conftest.py"
+      - "tests/inventory_fakes.py"
+      - "scripts/run_netbox_integration.py"
+      - ".github/workflows/integration-netbox.yml"
+      - "pyproject.toml"
+      - "uv.lock"
   pull_request:
     branches: [main]
     paths:
       - "packages/inventory_sdk/**"
       - "plugins/inventory_netbox/**"
       - "tests/contract/**"
-      - "tests/integration/**"
+      - "tests/integration/netbox_seed.py"
+      - "tests/integration/test_netbox_contract.py"
+      - "tests/integration/test_netbox_large.py"
+      - "tests/integration/__init__.py"
+      - "tests/integration/conftest.py"
       - "tests/inventory_fakes.py"
       - "scripts/run_netbox_integration.py"
-      - ".github/workflows/integration.yml"
+      - ".github/workflows/integration-netbox.yml"
       - "pyproject.toml"
       - "uv.lock"
   schedule:
@@ -46,7 +65,7 @@ concurrency:
   # manual run is a result of its own, so each gets its own group: GitHub keeps only
   # one pending run per group, and a shared group would drop queued pushes.
   group: >-
-    integration-${{ github.event_name == 'pull_request'
+    integration-netbox-${{ github.event_name == 'pull_request'
     && format('pr-{0}', github.event.pull_request.number)
     || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

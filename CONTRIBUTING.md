@@ -143,7 +143,7 @@ real NetBox: the shared contract over a small seeded inventory, and
 large-data tests over 2,000 devices (`NETBOX_LARGE_DEVICES` changes the
 number) that check paging, the page limit, delta reads and memory. A plain
 `uv run pytest` skips them. The
-[Integration workflow](.github/workflows/integration.yml) runs them against
+[Integration (NetBox) workflow](.github/workflows/integration-netbox.yml) runs them against
 the newest patch of every supported NetBox minor version (4.3 to 4.7), and
 nightly also against the newest NetBox release.
 
