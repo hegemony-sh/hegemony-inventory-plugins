@@ -23,6 +23,7 @@ from hegemony_inventory_sdk import (
     InventoryProvider,
     InventoryProviderError,
     ObjectDescriptor,
+    ObjectFieldMapping,
     ObjectRelationship,
     PlatformServices,
     ProjectionBinding,
@@ -38,7 +39,13 @@ from hegemony_inventory_sdk import (
 
 from ._http import HttpSettings, HttpSource
 from .bindings import bindings_for
-from .catalogue import ALL_OBJECT_TYPE_IDS, BY_ID, OBJECT_TYPES, NautobotObjectType
+from .catalogue import (
+    ALL_OBJECT_TYPE_IDS,
+    BY_ID,
+    OBJECT_TYPES,
+    NautobotObjectType,
+    custom_field_attributes,
+)
 from .config import NautobotProviderConfig
 from .filters import LOOKUP_SUFFIX, intersect_queries
 
@@ -87,6 +94,24 @@ def _list_edges(
                 target_object_type=relationship.target_object_type,
                 target_external_id=target,
             )
+
+
+def _mapping(family: NautobotObjectType, context: ProviderCallContext) -> ObjectFieldMapping:
+    """``family``'s mapping, plus the attribute paths only this instance's discovery knows.
+
+    Custom fields are defined per Nautobot, so the catalogue cannot name them; discovery
+    adds one attribute per field and the platform hands that mapping back with every
+    read. Only the field map is combined, and the catalogue's own paths win where the
+    two disagree: identity, edges and the endpoint stay the plugin's.
+    """
+    shipped = family.mapping
+    discovered = context.object_mapping
+    if discovered is None or discovered.object_type != family.id or not discovered.field_map:
+        return shipped
+    field_map = {**discovered.field_map, **shipped.field_map}
+    if field_map == dict(shipped.field_map):
+        return shipped
+    return replace(shipped, field_map=field_map)
 
 
 def _is_uuid(value: str) -> bool:
@@ -224,7 +249,8 @@ class NautobotInventoryProvider(InventoryProvider):
             # None means a complete listing; a preview passes its own cap.
             result_limit=limit,
         )
-        return [self._describe(family, item) for item in items]
+        mapping = _mapping(family, context)
+        return [self._describe(family, mapping, item) for item in items]
 
     async def iter_object_pages(
         self,
@@ -238,10 +264,11 @@ class NautobotInventoryProvider(InventoryProvider):
             return
         family = self._family(object_type, context.operation)
         path = self._list_path(family, _query_to_expr(query), context)
+        mapping = _mapping(family, context)
         async for items in self._http.iter_pages(
             path, context.operation, page_limit=self._services.limits.max_provider_pages
         ):
-            yield [self._describe(family, item) for item in items]
+            yield [self._describe(family, mapping, item) for item in items]
 
     async def get_object(
         self, object_type: str, external_id: str, *, context: ProviderCallContext
@@ -286,7 +313,7 @@ class NautobotInventoryProvider(InventoryProvider):
                     context.operation,
                 )
             payload = matches[0]
-        return self._describe(family, payload)
+        return self._describe(family, _mapping(family, context), payload)
 
     def _scope(self, family: NautobotObjectType, operation: str) -> str:
         """The filters this provider always applies to ``family``: built in and configured."""
@@ -352,9 +379,11 @@ class NautobotInventoryProvider(InventoryProvider):
             return naive.isoformat(timespec="microseconds") + "Z"
         return earlier.isoformat()
 
-    def _describe(self, family: NautobotObjectType, item: Mapping[str, Any]) -> ObjectDescriptor:
+    def _describe(
+        self, family: NautobotObjectType, mapping: ObjectFieldMapping, item: Mapping[str, Any]
+    ) -> ObjectDescriptor:
         """One record as a descriptor, with its source link and delta marker."""
-        descriptor = map_record(item, family.mapping, provider_id=self.id)
+        descriptor = map_record(item, mapping, provider_id=self.id)
         descriptive = dict(descriptor.descriptive)
         link = self._http.provider_url([(item.get("url"), True)])
         if link:
@@ -417,9 +446,46 @@ class NautobotInventoryProvider(InventoryProvider):
         description and there is none to give.
         """
         version = self._version(await self._status(context.operation))
+        warnings: list[str] = []
+        custom_fields = await self._custom_fields(context.operation, warnings)
+        families = tuple(
+            entry.with_attributes(
+                custom_field_attributes(custom_fields, content_type=entry.content_type)
+            )
+            for entry in OBJECT_TYPES
+        )
         return DiscoveryResult(
             source_version=version,
-            object_types=tuple(entry.spec for entry in OBJECT_TYPES),
-            mappings={entry.id: entry.mapping for entry in OBJECT_TYPES},
+            object_types=tuple(entry.spec for entry in families),
+            mappings={entry.id: entry.mapping for entry in families},
             bindings=bindings_for(self.config, object_types=ALL_OBJECT_TYPE_IDS),
+            warnings=tuple(warnings),
         )
+
+    async def _custom_fields(
+        self, operation: str, warnings: builtins.list[str]
+    ) -> builtins.list[dict[str, Any]]:
+        """Every custom field this instance defines, or none if the token may not see them.
+
+        Viewing custom fields is a Nautobot permission of its own, and a token scoped to
+        the inventory may lack it. That costs the per-field attributes, not the families:
+        each object still carries all of its fields packed in ``custom_fields``, so the
+        discovery goes on and says what was left out.
+        """
+        try:
+            return await self._http.paginated(
+                f"/api/extras/custom-fields/?{urlencode({'limit': self.config.page_size})}",
+                operation,
+                page_limit=self._services.limits.max_provider_pages,
+                # No cap: a field dropped here is an attribute the families never offer.
+                result_limit=None,
+            )
+        except InventoryProviderError as exc:
+            if exc.envelope.code != ProviderErrorCode.AUTH_FAILED:
+                raise
+            warnings.append(
+                "Custom fields were not read: this token may not view "
+                "/api/extras/custom-fields/, so each object keeps its custom fields only "
+                "in the custom_fields attribute"
+            )
+            return []

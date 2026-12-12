@@ -81,6 +81,7 @@ class Seeded:
     virtual_machine: str = ""
     vm_interface: str = ""
     vm_ip: str = ""
+    custom_field: str = ""
 
 
 def seed_contract_data(api: httpx.Client) -> Seeded:
@@ -117,6 +118,17 @@ def seed_contract_data(api: httpx.Client) -> Seeded:
         "lon01": location("London DC", site, emea),
     }
     seeded.tenant = create(api, "tenancy/tenants/", {"name": "Contract"})["id"]
+    # Defined before the devices, which then carry a value for it.
+    seeded.custom_field = create(
+        api,
+        "extras/custom-fields/",
+        {
+            "label": "Owner team",
+            "key": "owner_team",
+            "type": "text",
+            "content_types": ["dcim.device"],
+        },
+    )["id"]
     seeded.manufacturer = create(api, "dcim/manufacturers/", {"name": "Example"})["id"]
     seeded.device_type = create(
         api, "dcim/device-types/", {"manufacturer": seeded.manufacturer, "model": "Router 1000"}
@@ -152,6 +164,7 @@ def seed_contract_data(api: httpx.Client) -> Seeded:
                 "location": seeded.locations[where],
                 "status": active,
                 "tenant": seeded.tenant,
+                "custom_fields": {"owner_team": f"team-{where}"},
             },
         )
         interface = create(
@@ -233,3 +246,4 @@ def delete_seeded(api: httpx.Client, seeded: Seeded) -> None:
     delete_all(api, "dcim/location-types/", [seeded.location_types["site"]])
     delete_all(api, "dcim/location-types/", [seeded.location_types["region"]])
     delete_all(api, "tenancy/tenants/", [seeded.tenant])
+    delete_all(api, "extras/custom-fields/", [seeded.custom_field])

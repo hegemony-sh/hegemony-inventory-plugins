@@ -26,8 +26,8 @@ external id here, so an edge and the row it reaches can never disagree about the
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import dataclass, field
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any
 
@@ -136,6 +136,22 @@ class NautobotObjectType:
     #: Query parameters every read of this family sends, beside the filters: how the
     #: record is rendered, not which records are returned.
     read_params: tuple[tuple[str, str], ...] = ()
+    #: The Django model name, where it is not :attr:`name` without underscores.
+    model: str = ""
+
+    @property
+    def content_type(self) -> str:
+        """The Django label Nautobot names this family by, e.g. ``dcim.devicetype``.
+
+        Custom fields list the content types they apply to in this spelling.
+        """
+        return f"{self.app}.{self.model or self.name.replace('_', '')}"
+
+    def with_attributes(self, extra: Mapping[str, Attr]) -> NautobotObjectType:
+        """This family with ``extra`` attributes added; its own win where names meet."""
+        if not extra:
+            return self
+        return replace(self, attributes={**extra, **self.attributes})
 
     @property
     def id(self) -> str:
@@ -753,6 +769,7 @@ OBJECT_TYPES: tuple[NautobotObjectType, ...] = (
         display_name="Circuit Provider",
         plural="Circuit Providers",
         description="Carriers. Nautobot calls this model Provider.",
+        model="provider",
         columns=("name", "asn", "account"),
         attributes={
             "name": _text("name"),
@@ -780,6 +797,53 @@ BY_ID: Mapping[str, NautobotObjectType] = MappingProxyType(
 ALL_OBJECT_TYPE_IDS: tuple[str, ...] = tuple(sorted(BY_ID))
 DEVICE_TYPE_ID = DEVICE_BINDING.object_type
 LOCATION_TYPE_ID = LOCATION_BINDING.object_type
+
+
+#: Nautobot custom-field type -> JSON Schema type. A JSON field keeps its whole value.
+CUSTOM_FIELD_TYPES: Mapping[str, str] = MappingProxyType(
+    {
+        "text": "string",
+        "markdown": "string",
+        "url": "string",
+        "date": "string",
+        "datetime": "string",
+        "select": "string",
+        "integer": "integer",
+        "boolean": "boolean",
+        "multi-select": "array",
+        "json": "object",
+    }
+)
+
+#: The attribute a custom field is stored under: ``custom_field_<key>``, as the NetBox
+#: provider names it, so a flow reads a custom field the same way from either source.
+CUSTOM_FIELD_PREFIX = "custom_field_"
+
+
+def custom_field_attributes(
+    custom_fields: Iterable[Mapping[str, Any]], *, content_type: str
+) -> dict[str, Attr]:
+    """The custom fields in an ``/api/extras/custom-fields/`` listing for ``content_type``.
+
+    Nautobot serves every custom field of an object packed in its ``custom_fields``
+    object, keyed by the field's ``key``; each one becomes an attribute of its own,
+    read from there. The packed ``custom_fields`` attribute stays as it was.
+    """
+    derived: dict[str, Attr] = {}
+    for definition in custom_fields:
+        key = definition.get("key")
+        if not isinstance(key, str) or not key.strip():
+            continue
+        applies_to = definition.get("content_types") or ()
+        if isinstance(applies_to, str) or content_type not in applies_to:
+            continue
+        raw_type = definition.get("type")
+        type_value = raw_type.get("value") if isinstance(raw_type, Mapping) else raw_type
+        key = key.strip()
+        derived[CUSTOM_FIELD_PREFIX + key] = Attr(
+            f"custom_fields.{key}", CUSTOM_FIELD_TYPES.get(str(type_value), "string")
+        )
+    return derived
 
 
 def object_type_specs() -> tuple[ObjectTypeSpec, ...]:

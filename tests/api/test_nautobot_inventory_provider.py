@@ -11,6 +11,7 @@ in ``test_http_sources.py``; this module covers what is Nautobot's own.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -332,6 +333,7 @@ async def test_connection_failure_is_reported(nautobot):
 
 async def test_discovery_binds_devices_and_locations(nautobot):
     nautobot.routes["/api/status/"] = {"nautobot-version": "2.4.20"}
+    nautobot.routes["/api/extras/custom-fields/"] = {"results": [], "next": None}
     provider = _provider({"status_map": {"planned": "disabled"}, "tag_key_prefix": "nb:"})
     discovery = await provider.discover(context=_ctx("discover"))
     assert discovery.source_version == "2.4.20"
@@ -523,3 +525,104 @@ async def test_other_families_do_not_ask_for_many_to_many_fields(nautobot):
     nautobot.routes["/api/dcim/devices/"] = {"results": [], "next": None}
     await _provider().list_objects("nautobot.device", context=_ctx())
     assert "exclude_m2m" not in nautobot.query()
+
+
+# -- custom fields --------------------------------------------------------------------
+
+_CUSTOM_FIELDS = [
+    {
+        "key": "rack_units_free",
+        "type": {"value": "integer", "label": "Integer"},
+        "content_types": ["dcim.device", "dcim.rack"],
+    },
+    {"key": "audited", "type": {"value": "boolean"}, "content_types": ["ipam.prefix"]},
+    {"key": "owner_team", "type": {"value": "text"}, "content_types": ["dcim.device"]},
+    {
+        "key": "providers_note",
+        "type": {"value": "markdown"},
+        "content_types": ["circuits.provider"],
+    },
+    {"key": "", "type": {"value": "text"}, "content_types": ["dcim.device"]},
+    {"key": "odd", "type": {"value": "multi-select"}, "content_types": "dcim.device"},
+]
+
+
+def test_families_are_named_by_their_django_content_type():
+    """Custom fields name the families they apply to in this spelling."""
+    assert BY_ID["nautobot.device"].content_type == "dcim.device"
+    assert BY_ID["nautobot.device_type"].content_type == "dcim.devicetype"
+    assert BY_ID["nautobot.ip_address"].content_type == "ipam.ipaddress"
+    assert BY_ID["nautobot.vm_interface"].content_type == "virtualization.vminterface"
+    assert BY_ID["nautobot.circuit_provider"].content_type == "circuits.provider"
+
+
+async def test_discovery_offers_each_custom_field_as_an_attribute(nautobot):
+    nautobot.routes["/api/status/"] = {"nautobot-version": "3.3.0"}
+    nautobot.routes["/api/extras/custom-fields/"] = {"results": _CUSTOM_FIELDS, "next": None}
+    discovery = await _provider().discover(context=_ctx("discover"))
+    assert not discovery.warnings
+    device = discovery.mappings["nautobot.device"].field_map
+    assert device["custom_field_rack_units_free"] == "custom_fields.rack_units_free"
+    assert device["custom_field_owner_team"] == "custom_fields.owner_team"
+    # The packed attribute stays for whoever reads it today.
+    assert device["custom_fields"] == "custom_fields"
+    assert "custom_field_audited" not in device
+    assert "custom_field_odd" not in device
+    assert "custom_field_" not in device
+    specs = {spec.id: spec for spec in discovery.object_types}
+    properties = specs["nautobot.device"].field_schema["properties"]
+    assert properties["custom_field_rack_units_free"] == {"type": ["integer", "null"]}
+    assert specs["nautobot.prefix"].field_schema["properties"]["custom_field_audited"] == {
+        "type": ["boolean", "null"]
+    }
+    assert (
+        "custom_field_providers_note"
+        in specs["nautobot.circuit_provider"].field_schema["properties"]
+    )
+    assert "custom_field_rack_units_free" in discovery.mappings["nautobot.rack"].field_map
+
+
+async def test_discovery_goes_on_without_custom_fields_the_token_may_not_see(nautobot):
+    nautobot.routes["/api/status/"] = {"nautobot-version": "3.3.0"}
+    nautobot.routes["/api/extras/custom-fields/"] = lambda request: httpx.Response(
+        403, json={"detail": "You do not have permission to perform this action."}
+    )
+    discovery = await _provider().discover(context=_ctx("discover"))
+    assert set(discovery.mappings) == set(ALL_OBJECT_TYPE_IDS)
+    assert any("custom_fields" in warning for warning in discovery.warnings)
+    assert not [
+        name
+        for name in discovery.mappings["nautobot.device"].field_map
+        if name.startswith("custom_field_")
+    ]
+
+
+async def test_reads_fill_the_custom_field_attributes_discovery_offered(nautobot):
+    nautobot.routes["/api/status/"] = {"nautobot-version": "3.3.0"}
+    nautobot.routes["/api/extras/custom-fields/"] = {"results": _CUSTOM_FIELDS, "next": None}
+    nautobot.routes["/api/dcim/devices/"] = {
+        "results": [_device(custom_fields={"rack_units_free": 4, "owner_team": "noc"})],
+        "next": None,
+    }
+    provider = _provider()
+    discovery = await provider.discover(context=_ctx("discover"))
+    mapping = discovery.mappings["nautobot.device"]
+    [obj] = await provider.list_objects("nautobot.device", context=_ctx(object_mapping=mapping))
+    assert obj.attributes["custom_field_rack_units_free"] == 4
+    assert obj.attributes["custom_field_owner_team"] == "noc"
+    assert obj.attributes["custom_fields"] == {"rack_units_free": 4, "owner_team": "noc"}
+    # A mapping for another family adds nothing, and the catalogue's paths win.
+    other = discovery.mappings["nautobot.rack"]
+    [plain] = await provider.list_objects("nautobot.device", context=_ctx(object_mapping=other))
+    assert "custom_field_rack_units_free" not in plain.attributes
+
+
+async def test_a_discovered_path_never_replaces_the_catalogues_own(nautobot):
+    nautobot.routes["/api/dcim/devices/"] = {"results": [_device()], "next": None}
+    stale = replace(
+        BY_ID["nautobot.device"].mapping,
+        field_map={"name": "serial", "custom_field_x": "custom_fields.x"},
+    )
+    [obj] = await _provider().list_objects("nautobot.device", context=_ctx(object_mapping=stale))
+    assert obj.attributes["name"] == "edge-1"
+    assert "custom_field_x" in obj.attributes

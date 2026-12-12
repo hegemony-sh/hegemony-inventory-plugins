@@ -211,3 +211,19 @@ class TestNautobotProviderContract(InventoryProviderContract):
         assert ("vm_interface", seeded.vm_interface) in {
             (edge.rel, edge.target_external_id) for edge in one.relationships
         }
+
+    async def test_custom_fields_arrive_as_attributes_of_their_own(self, seeded):
+        """Discovery offers each custom field; a read with that mapping fills it."""
+        provider = nautobot_provider(PROVIDER_ID)
+        discovery = await provider.discover(context=context(provider, "discover"))
+        mapping = discovery.mappings["nautobot.device"]
+        assert mapping.field_map["custom_field_owner_team"] == "custom_fields.owner_team"
+        assert "custom_field_owner_team" not in discovery.mappings["nautobot.rack"].field_map
+        objects = await provider.list_objects(
+            "nautobot.device",
+            context=context(provider, "preview", object_mapping=mapping),
+        )
+        by_name = {obj.name: obj.attributes for obj in objects}
+        assert by_name["edge-router-1"]["custom_field_owner_team"] == "team-ams01"
+        assert by_name["edge-router-2"]["custom_field_owner_team"] == "team-lon01"
+        assert by_name["edge-router-1"]["custom_fields"]["owner_team"] == "team-ams01"

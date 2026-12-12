@@ -172,6 +172,18 @@ names. A device type's manufacturer is two levels down and is not read; the devi
 `device_type_display` (for example `Cisco C9300`), and the device type family has the
 manufacturer.
 
+## Custom fields
+
+Discovery reads `/api/extras/custom-fields/` and adds each custom field to the families
+it applies to as an attribute of its own, `custom_field_<key>` (the same naming as the
+NetBox provider), typed from the field's type: `integer`, `boolean`, `multi-select`
+(array) and `json` (object) keep their type, every other type is a string. Every object
+also keeps all of its custom fields packed in the `custom_fields` attribute, as before.
+
+Viewing custom fields is a Nautobot permission of its own. A token without it still
+discovers every family; the per-field attributes are left out and discovery returns a
+warning saying so. A custom field added in Nautobot appears after the next discovery.
+
 ## Addresses and interfaces
 
 Nautobot assigns an IP address to interfaces through a many-to-many table
@@ -190,8 +202,7 @@ browser reaches Nautobot at a different address than the API connection.
 
 ## Not yet
 
-- No schema-driven discovery: the catalogue is fixed, so custom fields arrive only inside
-  the `custom_fields` attribute, and plugin models are not offered.
+- No schema-driven discovery: the catalogue is fixed, so plugin models are not offered.
 - No tenant mapping. Use an `inventory_filter` rule on `tenant`, or a token whose
   Nautobot permissions enforce the boundary.
 
