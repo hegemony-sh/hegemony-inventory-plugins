@@ -672,4 +672,6 @@ def test_token_forms_cover_the_secret_half(http):
         "nbt_abcdefgh.0123456789abcdef",
         "0123456789abcdef",
     ]
-    assert http.token_forms("short") == []
+    # A short secret is still masked whole; only its parts must look like a secret.
+    assert http.token_forms("abc.123") == ["abc.123"]
+    assert http.token_forms("  ") == []

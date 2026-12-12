@@ -86,12 +86,14 @@ def token_forms(token: str | None) -> builtins.list[str]:
 
     The token as stored, without the scheme it may be stored with, and the part after
     its last dot, which is the secret half of a ``<key>.<secret>`` token and grants
-    access even when echoed on its own. Forms too short to be a secret are left alone
-    rather than masked out of ordinary words.
+    access even when echoed on its own. The whole token is masked however short it is;
+    a part of it too short to be a secret is left alone rather than masked out of
+    ordinary words.
     """
     stripped = (token or "").strip()
-    forms = {stripped, stripped.partition(" ")[2].strip(), stripped.rpartition(".")[2]}
-    return sorted((form for form in forms if len(form) >= 8), key=len, reverse=True)
+    parts = {stripped.partition(" ")[2].strip(), stripped.rpartition(".")[2]}
+    forms = {part for part in parts if len(part) >= 8} | ({stripped} if stripped else set())
+    return sorted(forms, key=len, reverse=True)
 
 
 async def _read_refusal_body(response: httpx.Response) -> bytes:
