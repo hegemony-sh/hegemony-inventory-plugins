@@ -38,7 +38,7 @@ picker.
 | `status_map` | no | built-in | Maps a device status name (compared in lower case) to a maintenance state: `active`, `maintenance` or `disabled` |
 | `field_map` | no | built-in | Maps credential references (`access_config.*`) to custom-field paths |
 | `default_access_config` | no | `{}` | Access-config defaults applied to every device |
-| `inventory_filter` | no | `{}` | Filters per object type; see [Scoping what is read](#scoping-what-is-read) |
+| `inventory_filter` | no | `{}` | A tenant and filters per object type; see [Scoping what is read](#scoping-what-is-read) |
 | `public_url` | no | connection URL | Browser-accessible Nautobot base URL used for source links |
 | `page_size` | no | `100` | Records requested per API page (1–1000) |
 | `delta_grace_seconds` | no | `300` | How far behind the recorded marker a delta read starts |
@@ -144,6 +144,33 @@ are ANDed; a caller's own query is ANDed with them, and a combination Nautobot c
 express fails rather than widening the read. Nautobot rejects a filter it does not know,
 so a misspelled field fails the sync instead of reading everything.
 
+### Mapping a Nautobot tenant
+
+Set `inventory_filter.tenant` to a Nautobot tenant name or UUID to read only that
+tenant's inventory, as the NetBox provider's `tenant_slug` does:
+
+```json
+{
+  "inventory_filter": {
+    "tenant": "Contract",
+    "tenant_scope_exemptions": ["nautobot.platform", "nautobot.device_type"]
+  }
+}
+```
+
+The tenant family is filtered to that tenant (`name=` or `id=`), and every family
+Nautobot filters by tenant gets `tenant=<value>`: `nautobot.device`, `location`, `rack`,
+`ip_address`, `prefix`, `vlan`, `vrf`, `virtual_machine`, `cluster` and `circuit`. Every
+other family is not read at all (an empty listing, and not found by id), because
+reading it would return every tenant's objects. List a family in
+`tenant_scope_exemptions` to read it in full anyway; do that only for shared reference
+data such as platforms and device types, or when the Nautobot token enforces the
+boundary. Namespaces have a tenant but are not filtered by it: Nautobot 2.4 refuses
+that filter. A rule on `tenant` naming another tenant conflicts and fails the read.
+
+Devices carry the tenant name as the descriptive attribute `tenant`, and each family
+with a tenant has a `tenant` edge to `nautobot.tenant`.
+
 ## Reading only what changed
 
 The provider declares the `delta` capability. Nautobot stamps `last_updated` on every
@@ -203,8 +230,6 @@ browser reaches Nautobot at a different address than the API connection.
 ## Not yet
 
 - No schema-driven discovery: the catalogue is fixed, so plugin models are not offered.
-- No tenant mapping. Use an `inventory_filter` rule on `tenant`, or a token whose
-  Nautobot permissions enforce the boundary.
 
 ## Tested releases
 

@@ -138,6 +138,10 @@ class NautobotObjectType:
     read_params: tuple[tuple[str, str], ...] = ()
     #: The Django model name, where it is not :attr:`name` without underscores.
     model: str = ""
+    #: Whether the endpoint filters on ``tenant`` (a tenant name or UUID), which is how
+    #: a tenant scope reaches it. Set only where every supported release accepts it:
+    #: a namespace has a tenant, but Nautobot 2.4 refuses the filter on namespaces.
+    tenant_filter: bool = False
 
     @property
     def content_type(self) -> str:
@@ -245,6 +249,7 @@ LOCATION_BINDING = ProjectionBinding(
 OBJECT_TYPES: tuple[NautobotObjectType, ...] = (
     NautobotObjectType(
         name="device",
+        tenant_filter=True,
         endpoint="/api/dcim/devices/",
         app="dcim",
         display_name="Device",
@@ -287,6 +292,7 @@ OBJECT_TYPES: tuple[NautobotObjectType, ...] = (
     ),
     NautobotObjectType(
         name="location",
+        tenant_filter=True,
         endpoint="/api/dcim/locations/",
         app="dcim",
         display_name="Location",
@@ -426,6 +432,7 @@ OBJECT_TYPES: tuple[NautobotObjectType, ...] = (
     ),
     NautobotObjectType(
         name="rack",
+        tenant_filter=True,
         endpoint="/api/dcim/racks/",
         app="dcim",
         display_name="Rack",
@@ -470,6 +477,7 @@ OBJECT_TYPES: tuple[NautobotObjectType, ...] = (
     ),
     NautobotObjectType(
         name="ip_address",
+        tenant_filter=True,
         endpoint="/api/ipam/ip-addresses/",
         app="ipam",
         display_name="IP Address",
@@ -511,6 +519,7 @@ OBJECT_TYPES: tuple[NautobotObjectType, ...] = (
     ),
     NautobotObjectType(
         name="prefix",
+        tenant_filter=True,
         endpoint="/api/ipam/prefixes/",
         app="ipam",
         display_name="Prefix",
@@ -541,6 +550,7 @@ OBJECT_TYPES: tuple[NautobotObjectType, ...] = (
     ),
     NautobotObjectType(
         name="vlan",
+        tenant_filter=True,
         endpoint="/api/ipam/vlans/",
         app="ipam",
         display_name="VLAN",
@@ -582,6 +592,7 @@ OBJECT_TYPES: tuple[NautobotObjectType, ...] = (
     ),
     NautobotObjectType(
         name="vrf",
+        tenant_filter=True,
         endpoint="/api/ipam/vrfs/",
         app="ipam",
         display_name="VRF",
@@ -657,6 +668,7 @@ OBJECT_TYPES: tuple[NautobotObjectType, ...] = (
     ),
     NautobotObjectType(
         name="virtual_machine",
+        tenant_filter=True,
         endpoint="/api/virtualization/virtual-machines/",
         app="virtualization",
         display_name="Virtual Machine",
@@ -687,6 +699,7 @@ OBJECT_TYPES: tuple[NautobotObjectType, ...] = (
     ),
     NautobotObjectType(
         name="cluster",
+        tenant_filter=True,
         endpoint="/api/virtualization/clusters/",
         app="virtualization",
         display_name="Cluster",
@@ -737,6 +750,7 @@ OBJECT_TYPES: tuple[NautobotObjectType, ...] = (
     ),
     NautobotObjectType(
         name="circuit",
+        tenant_filter=True,
         endpoint="/api/circuits/circuits/",
         app="circuits",
         display_name="Circuit",
@@ -797,6 +811,7 @@ BY_ID: Mapping[str, NautobotObjectType] = MappingProxyType(
 ALL_OBJECT_TYPE_IDS: tuple[str, ...] = tuple(sorted(BY_ID))
 DEVICE_TYPE_ID = DEVICE_BINDING.object_type
 LOCATION_TYPE_ID = LOCATION_BINDING.object_type
+TENANT_TYPE_ID = ID_PREFIX + "tenant"
 
 
 #: Nautobot custom-field type -> JSON Schema type. A JSON field keeps its whole value.

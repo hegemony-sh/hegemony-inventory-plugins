@@ -43,6 +43,7 @@ from .catalogue import (
     ALL_OBJECT_TYPE_IDS,
     BY_ID,
     OBJECT_TYPES,
+    TENANT_TYPE_ID,
     NautobotObjectType,
     custom_field_attributes,
 )
@@ -241,6 +242,8 @@ class NautobotInventoryProvider(InventoryProvider):
                 object_type, query, limit=limit, cursor=cursor, context=context
             )
         family = self._family(object_type, context.operation)
+        if not self._tenant_scope_allows(family):
+            return []
         path = self._list_path(family, _query_to_expr(query), context)
         items = await self._http.paginated(
             path,
@@ -263,6 +266,11 @@ class NautobotInventoryProvider(InventoryProvider):
             yield await super().list_objects(object_type, query, context=context)
             return
         family = self._family(object_type, context.operation)
+        if not self._tenant_scope_allows(family):
+            # One complete, empty page: the platform then stales the rows an earlier,
+            # wider configuration stored, instead of leaving them active.
+            yield []
+            return
         path = self._list_path(family, _query_to_expr(query), context)
         mapping = _mapping(family, context)
         async for items in self._http.iter_pages(
@@ -282,6 +290,13 @@ class NautobotInventoryProvider(InventoryProvider):
         if object_type not in BY_ID:
             return await super().get_object(object_type, external_id, context=context)
         family = self._family(object_type, context.operation)
+        if not self._tenant_scope_allows(family):
+            raise self._http.error(
+                ProviderErrorCode.NOT_FOUND,
+                f"Nautobot {object_type} is not read under this provider's tenant: the "
+                "family has no tenant filter and is not in tenant_scope_exemptions",
+                context.operation,
+            )
         identifier = str(external_id).strip()
         if not _is_uuid(identifier):
             # Every Nautobot object is keyed by a UUID, so anything else names nothing.
@@ -315,9 +330,37 @@ class NautobotInventoryProvider(InventoryProvider):
             payload = matches[0]
         return self._describe(family, _mapping(family, context), payload)
 
+    def _tenant_filter(self, family: NautobotObjectType) -> tuple[str, str] | None:
+        """The filter that holds ``family`` to the configured tenant, if it has one."""
+        tenant = self.config.inventory_filter.tenant
+        if not tenant:
+            return None
+        if family.id == TENANT_TYPE_ID:
+            # The tenant itself: Nautobot's `tenant` filter takes a name or a UUID, the
+            # tenant list is filtered by whichever of the two was given.
+            return ("id" if _is_uuid(tenant) else "name", tenant)
+        if family.tenant_filter:
+            return ("tenant", tenant)
+        return None
+
+    def _tenant_scope_allows(self, family: NautobotObjectType) -> bool:
+        """Whether ``family`` may be read at all under the configured tenant.
+
+        Fails closed, as the NetBox provider does: a family Nautobot cannot filter by
+        tenant would be read in full, so it is read only when the operator exempted it,
+        for shared reference data or a token whose permissions draw the boundary.
+        """
+        scope = self.config.inventory_filter
+        if not scope.tenant:
+            return True
+        return self._tenant_filter(family) is not None or family.id in scope.tenant_scope_exemptions
+
     def _scope(self, family: NautobotObjectType, operation: str) -> str:
         """The filters this provider always applies to ``family``: built in and configured."""
         query = family.base_query
+        tenant_filter = self._tenant_filter(family)
+        if tenant_filter is not None:
+            query = self._intersect(query, urlencode([tenant_filter]), operation=operation)
         for rule in self.config.inventory_filter.queries.get(family.id, ()):
             parameter = f"{rule.field}{LOOKUP_SUFFIX[rule.lookup]}"
             query = self._intersect(

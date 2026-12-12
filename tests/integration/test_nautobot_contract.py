@@ -17,6 +17,7 @@ from collections.abc import Iterator
 import pytest
 
 from hegemony_inventory_nautobot import NautobotInventoryProvider
+from hegemony_inventory_nautobot.catalogue import BY_ID
 from hegemony_inventory_sdk import InventoryLimits, InventoryProviderError, ProviderErrorCode
 from tests.contract.inventory_contract import (
     ExpectedDevice,
@@ -227,3 +228,28 @@ class TestNautobotProviderContract(InventoryProviderContract):
         assert by_name["edge-router-1"]["custom_field_owner_team"] == "team-ams01"
         assert by_name["edge-router-2"]["custom_field_owner_team"] == "team-lon01"
         assert by_name["edge-router-1"]["custom_fields"]["owner_team"] == "team-ams01"
+
+    async def test_a_tenant_scopes_what_is_read(self, seeded):
+        """Every family marked as tenant-filtered takes the filter on this release."""
+        provider = nautobot_provider(PROVIDER_ID, inventory_filter={"tenant": "Contract"})
+        for family in BY_ID.values():
+            # A family Nautobot cannot filter by tenant reads as empty, without a request;
+            # one that can must not be refused with "Unknown filter field".
+            await provider.list_objects(family.id, limit=1, context=context(provider, "preview"))
+        devices = await provider.list_objects(
+            "nautobot.device", context=context(provider, "preview")
+        )
+        assert {obj.external_id for obj in devices} == set(seeded.devices.values())
+        # The seeded addresses have no tenant, so none of them is read.
+        assert not await provider.list_objects(
+            "nautobot.ip_address", context=context(provider, "preview")
+        )
+        tenants = await provider.list_objects(
+            "nautobot.tenant", context=context(provider, "preview")
+        )
+        assert [obj.external_id for obj in tenants] == [seeded.tenant]
+        by_id = nautobot_provider(PROVIDER_ID, inventory_filter={"tenant": seeded.tenant})
+        tenants = await by_id.list_objects("nautobot.tenant", context=context(by_id, "preview"))
+        assert [obj.external_id for obj in tenants] == [seeded.tenant]
+        devices = await by_id.list_objects("nautobot.device", context=context(by_id, "preview"))
+        assert len(devices) == len(seeded.devices)

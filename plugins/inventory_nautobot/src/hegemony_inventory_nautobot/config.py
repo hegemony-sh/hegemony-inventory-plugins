@@ -81,9 +81,29 @@ class NautobotFilterRule(BaseModel):
 
 
 class NautobotInventoryFilter(BaseModel):
-    """The rule set that scopes what one provider reads."""
+    """The tenant mapping and rule set that scope what one provider reads."""
 
     model_config = ConfigDict(extra="forbid")
+
+    tenant: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=255,
+        description=(
+            "Optional Nautobot tenant, by name or UUID. It scopes the tenant family to "
+            "that tenant and every family that filters by tenant to its objects; other "
+            "families are not read unless listed in tenant_scope_exemptions."
+        ),
+    )
+    tenant_scope_exemptions: list[str] = Field(
+        default_factory=list,
+        max_length=128,
+        description=(
+            "Families read in full although a tenant is set, because they have no tenant "
+            "filter. Use only for shared reference data or when the Nautobot token "
+            "enforces the boundary."
+        ),
+    )
 
     queries: dict[str, list[NautobotFilterRule]] = Field(
         default_factory=dict,
@@ -119,6 +139,34 @@ class NautobotInventoryFilter(BaseModel):
                 "filter queries name object types this provider does not serve: "
                 f"{', '.join(sorted(invalid))} (ids start with 'nautobot.', "
                 "for example 'nautobot.device')"
+            )
+        return normalized
+
+    @field_validator("tenant", mode="before")
+    @classmethod
+    def normalize_tenant(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.strip() or None
+        return value
+
+    @field_validator("tenant_scope_exemptions")
+    @classmethod
+    def validate_tenant_scope_exemptions(cls, value: list[str]) -> list[str]:
+        from .catalogue import BY_ID
+
+        normalized: list[str] = []
+        invalid: list[str] = []
+        for object_type in value:
+            key = str(object_type).strip()
+            if key not in BY_ID:
+                invalid.append(key)
+            elif key not in normalized:
+                normalized.append(key)
+        if invalid:
+            raise ValueError(
+                "tenant scope exemptions name object types this provider does not serve: "
+                f"{', '.join(sorted(invalid))} (ids start with 'nautobot.', "
+                "for example 'nautobot.platform')"
             )
         return normalized
 

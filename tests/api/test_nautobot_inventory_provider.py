@@ -626,3 +626,93 @@ async def test_a_discovered_path_never_replaces_the_catalogues_own(nautobot):
     [obj] = await _provider().list_objects("nautobot.device", context=_ctx(object_mapping=stale))
     assert obj.attributes["name"] == "edge-1"
     assert "custom_field_x" in obj.attributes
+
+
+# -- tenant scope ---------------------------------------------------------------------
+
+TENANT_ID = "7e57a1b2-3c4d-4e5f-8a9b-0c1d2e3f4a5b"
+
+
+def _scoped(**extra: Any) -> NautobotInventoryProvider:
+    return _provider({"inventory_filter": {"tenant": " Contract ", **extra}})
+
+
+async def test_a_tenant_scopes_every_family_that_filters_by_tenant(nautobot):
+    nautobot.routes["/api/dcim/devices/"] = {"results": [_device()], "next": None}
+    [obj] = await _scoped().list_objects("nautobot.device", context=_ctx())
+    assert nautobot.query()["tenant"] == ["Contract"]
+    assert obj.external_id == DEVICE_ID
+    tenant_filtered = {family.id for family in BY_ID.values() if family.tenant_filter}
+    assert {"nautobot.device", "nautobot.location", "nautobot.ip_address"} <= tenant_filtered
+    # Nautobot 2.4 refuses `tenant` on namespaces, so it never gets one.
+    assert "nautobot.namespace" not in tenant_filtered
+
+
+@pytest.mark.parametrize(
+    ("tenant", "expected"), [("Contract", {"name": ["Contract"]}), (TENANT_ID, {"id": [TENANT_ID]})]
+)
+async def test_the_tenant_family_is_scoped_to_the_tenant_itself(nautobot, tenant, expected):
+    nautobot.routes["/api/tenancy/tenants/"] = {"results": [], "next": None}
+    provider = _provider({"inventory_filter": {"tenant": tenant}})
+    await provider.list_objects("nautobot.tenant", context=_ctx())
+    query = nautobot.query()
+    assert {key: query[key] for key in expected} == expected
+    assert "tenant" not in query
+
+
+async def test_a_family_without_a_tenant_filter_is_not_read_under_a_tenant(nautobot):
+    """Fail closed: reading it would return every tenant's objects."""
+    provider = _scoped()
+    assert await provider.list_objects("nautobot.interface", context=_ctx()) == []
+    pages = [page async for page in provider.iter_object_pages("nautobot.platform", context=_ctx())]
+    assert pages == [[]]
+    with pytest.raises(InventoryProviderError) as raised:
+        await provider.get_object("nautobot.platform", DEVICE_ID, context=_ctx())
+    assert raised.value.envelope.code == ProviderErrorCode.NOT_FOUND
+    assert nautobot.requests == []
+
+
+async def test_an_exempted_family_is_read_in_full_under_a_tenant(nautobot):
+    nautobot.routes["/api/dcim/platforms/"] = {"results": [], "next": None}
+    provider = _scoped(tenant_scope_exemptions=["nautobot.platform", "nautobot.platform"])
+    assert provider.config.inventory_filter.tenant_scope_exemptions == ["nautobot.platform"]
+    await provider.list_objects("nautobot.platform", context=_ctx())
+    assert "tenant" not in nautobot.query()
+
+
+async def test_a_scoped_get_object_goes_through_the_tenant_filter(nautobot):
+    nautobot.routes["/api/dcim/devices/"] = {"results": [_device()], "next": None}
+    obj = await _scoped().get_object("nautobot.device", DEVICE_ID, context=_ctx())
+    assert obj.external_id == DEVICE_ID
+    query = nautobot.query()
+    assert query["id"] == [DEVICE_ID]
+    assert query["tenant"] == ["Contract"]
+
+
+async def test_a_rule_for_another_tenant_conflicts_rather_than_widening(nautobot):
+    provider = _scoped(
+        queries={"nautobot.device": [{"field": "tenant", "value": "Other"}]},
+    )
+    with pytest.raises(InventoryProviderError) as raised:
+        await provider.list_objects("nautobot.device", context=_ctx())
+    assert raised.value.envelope.code == ProviderErrorCode.MALFORMED_QUERY
+    assert nautobot.requests == []
+
+
+async def test_without_a_tenant_nothing_is_scoped(nautobot):
+    nautobot.routes["/api/dcim/interfaces/"] = {"results": [], "next": None}
+    provider = _provider({"inventory_filter": {"tenant": "  "}})
+    assert provider.config.inventory_filter.tenant is None
+    await provider.list_objects("nautobot.interface", context=_ctx())
+    assert "tenant" not in nautobot.query()
+
+
+def test_an_exemption_naming_no_family_is_refused():
+    with pytest.raises(ValidationError, match="nautobot.platform"):
+        NautobotProviderConfig.model_validate(
+            {
+                "url": URL,
+                "token_ref": TOKEN_REF,
+                "inventory_filter": {"tenant": "x", "tenant_scope_exemptions": ["platform"]},
+            }
+        )
