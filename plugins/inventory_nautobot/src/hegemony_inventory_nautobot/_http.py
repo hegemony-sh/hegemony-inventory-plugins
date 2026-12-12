@@ -56,6 +56,8 @@ TOKEN_REUSE_SECONDS = 300.0
 #: How much of a refused request's body is read for the source's reason, and how much
 #: of that reason is kept. Sources answer a refusal with one short sentence.
 REFUSAL_BODY_MAX_BYTES = 4096
+#: Raw bytes a refusal may send before its body is given up on.
+REFUSAL_WIRE_MAX_BYTES = 4 * REFUSAL_BODY_MAX_BYTES
 REFUSAL_DETAIL_MAX_CHARS = 300
 #: Attempts for one request: the first try and three retries.
 RETRY_ATTEMPTS = 4
@@ -119,8 +121,14 @@ async def _read_refusal_body(response: httpx.Response) -> bytes:
     else:
         return b""
     body = bytearray()
+    wire = 0
     try:
         async for raw in response.aiter_raw():
+            # Counted as sent too: compressed blocks that inflate to nothing would
+            # otherwise keep this loop reading for as long as the source sends them.
+            wire += len(raw)
+            if wire > REFUSAL_WIRE_MAX_BYTES:
+                return b""
             # Never zero: the loop stops once the body is full, and zlib reads a
             # max_length of zero as no limit at all.
             room = REFUSAL_BODY_MAX_BYTES - len(body)
@@ -348,7 +356,9 @@ class HttpSource:
         if cached is not None and cached[0] == ref and now - cached[1] < TOKEN_REUSE_SECONDS:
             return cached[2]
         token = await self._services.resolve_secret_ref(ref, operation=operation)
-        self._resolved_token = (ref, now, token)
+        # Only a token is kept: a secret not there yet is asked for again next time.
+        if token:
+            self._resolved_token = (ref, now, token)
         return token
 
     def authorization_values(self, token: str | None) -> builtins.list[str | None]:

@@ -463,6 +463,39 @@ async def test_a_refusal_stops_reading_at_the_end_of_its_compressed_stream(http)
     assert peak < 2_000_000, peak
 
 
+async def test_a_refusal_of_empty_compressed_blocks_stops_at_its_wire_budget(http):
+    """Blocks that inflate to nothing never fill the body; the bytes sent still count."""
+    packer = zlib.compressobj()
+    body = packer.flush(zlib.Z_SYNC_FLUSH) + b"\x00\x00\x00\xff\xff" * 200_000
+    sent = {"bytes": 0}
+
+    async def stream():
+        for start in range(0, len(body), 500):
+            sent["bytes"] += 500
+            yield body[start : start + 500]
+
+    def handler(request):
+        return httpx.Response(403, content=stream(), headers={"Content-Encoding": "deflate"})
+
+    source, _ = _source(http)
+    error = await _code(source, handler)
+    assert error.envelope.code == ProviderErrorCode.AUTH_FAILED
+    assert "source_detail" not in error.envelope.safe_details
+    assert sent["bytes"] <= http.REFUSAL_WIRE_MAX_BYTES + 500
+
+
+async def test_a_secret_that_resolves_to_nothing_is_asked_for_again(http):
+    source, _ = _source(http)
+    answers = iter([None, TOKEN])
+
+    async def resolve(ref, *, operation):
+        return next(answers)
+
+    source._services.resolve_secret_ref = resolve
+    assert await source.token("op") is None
+    assert await source.token("op") == TOKEN
+
+
 async def test_an_unread_encoding_is_not_echoed(http):
     """The header is the source's text, and it can carry the token it was sent."""
 
