@@ -20,6 +20,7 @@ import pytest
 from pydantic import ValidationError
 
 from hegemony_inventory_glpi import _http, build_glpi_provider
+from hegemony_inventory_glpi.bindings import bindings_for
 from hegemony_inventory_glpi.catalogue import (
     ALL_OBJECT_TYPE_IDS,
     BY_ID,
@@ -280,6 +281,42 @@ def test_devices_and_sites_are_not_served_directly():
 def test_bad_config_is_refused(config):
     with pytest.raises(ValidationError):
         GlpiProviderConfig.model_validate(config)
+
+
+def test_the_legacy_ssh_flag_cannot_be_mapped_to_a_glpi_attribute(caplog):
+    """GLPI sends its flags as 0 or 1; the platform takes this flag only as a boolean.
+
+    A mapped path would leave the flag unset on every device while the configuration
+    said otherwise. Versions 0.9.0 and 0.10.0 accepted the mapping, so a stored config
+    holding it must still load: the entry is dropped with a warning naming
+    default_access_config, and the rest of the field_map is kept.
+    """
+    stored = GlpiProviderConfig.model_validate(
+        {
+            "url": URL,
+            "token_ref": TOKEN_REF,
+            "field_map": {
+                "access_config.ssh.allow_legacy_ssh": "is_dynamic",
+                "access_config.ssh.username_ref": "contact",
+            },
+        }
+    )
+    assert stored.field_map == {"access_config.ssh.username_ref": "contact"}
+    assert "default_access_config" in caplog.text
+    config = GlpiProviderConfig.model_validate(
+        {
+            "url": URL,
+            "token_ref": TOKEN_REF,
+            "default_access_config": {"ssh": {"allow_legacy_ssh": True}},
+        }
+    )
+    device_binding = next(
+        binding
+        for binding in bindings_for(config, object_types=["glpi.network_equipment"])
+        if binding.target == "device"
+    )
+    assert device_binding.access_flags == {}
+    assert device_binding.default_access_config == {"ssh": {"allow_legacy_ssh": True}}
 
 
 @pytest.mark.parametrize("key", ["network_equipment", "glpi.device", "nautobot.device"])
