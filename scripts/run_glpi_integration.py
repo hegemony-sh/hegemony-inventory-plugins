@@ -9,7 +9,8 @@ GLPI runs from its official container image, with MariaDB beside it, on a Docker
 network made for the run; Docker must be available. The script starts both, waits
 until GLPI has installed itself into the empty database, turns on its REST API, gives
 the ``glpi`` user an API token and adds an API client with an app token, runs the GLPI
-tests in ``tests/integration/`` against it, and removes both containers and the
+tests in ``tests/integration/`` against it (the shared contract and the large-data
+tests; ``GLPI_LARGE_DEVICES`` sizes the latter), and removes both containers and the
 network, whatever the outcome. CI and ``task test:integration:glpi`` both call it, so a
 run on a laptop is the run CI does.
 
@@ -181,6 +182,18 @@ INSERT INTO glpi_apiclients (entities_id, is_recursive, name, is_active, app_tok
     _docker("exec", "-i", db, "mariadb", "-uroot", f"-p{DB_PASSWORD}", "glpi", stdin=sql)
 
 
+def _set_timezone(glpi: str, zone: str) -> None:
+    """Make PHP's default zone, which GLPI writes its dates in, ``zone``; reload Apache."""
+    if not zone.replace("/", "").replace("_", "").replace("-", "").isalnum():
+        raise ValueError(f"not a time zone name: {zone!r}")
+    _docker(
+        "exec", "-u", "root", glpi, "sh", "-c",
+        f"echo 'date.timezone = {zone}' > /usr/local/etc/php/conf.d/zz-hegemony-tz.ini"
+        " && apachectl -k graceful",
+    )  # fmt: skip
+    print(f"GLPI: running in time zone {zone}", flush=True)
+
+
 def main(argv: list[str]) -> int:
     pytest_args: list[str] = []
     if "--" in argv:
@@ -195,14 +208,30 @@ def main(argv: list[str]) -> int:
     parser.add_argument(
         "--keep", action="store_true", help="leave the containers running afterwards"
     )
+    parser.add_argument(
+        "--php-timezone",
+        default=os.environ.get("GLPI_IT_TIMEZONE", ""),
+        help=(
+            "time zone GLPI runs in, e.g. Asia/Kathmandu (GLPI_IT_TIMEZONE); GLPI then "
+            "writes every date_mod in it. Empty keeps the image's UTC"
+        ),
+    )
+    parser.add_argument(
+        "--name-prefix",
+        default=os.environ.get("GLPI_IT_NAME_PREFIX", "hegemony-glpi"),
+        help="prefix of the containers' and the network's names (GLPI_IT_NAME_PREFIX)",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=int(os.environ.get("GLPI_IT_PORT", "0")),
+        help="loopback port to publish GLPI on (GLPI_IT_PORT); 0 lets Docker pick one",
+    )
     args = parser.parse_args(argv)
 
     run = secrets.token_hex(4)
-    network, db, glpi = (
-        f"hegemony-glpi-it-{run}",
-        f"hegemony-glpi-db-{run}",
-        f"hegemony-glpi-{run}",
-    )
+    prefix = args.name_prefix
+    network, db, glpi = (f"{prefix}-it-{run}", f"{prefix}-db-{run}", f"{prefix}-{run}")
     user_token = secrets.token_hex(20)
     app_token = secrets.token_hex(20)
     _docker("network", "create", network)
@@ -220,8 +249,9 @@ def main(argv: list[str]) -> int:
         print(f"GLPI: starting {args.glpi_image}; it installs itself (a few minutes)", flush=True)
         _docker(
             "run", "-d", "--name", glpi, "--network", network,
-            # Docker picks the free port, so none can be taken in between.
-            "-p", "127.0.0.1::80",
+            # Docker picks the free port unless one is asked for, so none can be taken
+            # in between.
+            "-p", f"127.0.0.1:{args.port or ''}:80",
             "-e", f"GLPI_DB_HOST={db}",
             "-e", "GLPI_DB_PORT=3306",
             "-e", "GLPI_DB_NAME=glpi",
@@ -231,6 +261,9 @@ def main(argv: list[str]) -> int:
         )  # fmt: skip
         url = _published_url(glpi)
         _wait("GLPI", lambda: _api_answers(url), args.timeout)
+        if args.php_timezone:
+            _set_timezone(glpi, args.php_timezone)
+            _wait("GLPI", lambda: _api_answers(url), 60)
         _enable_api(glpi, db, user_token, app_token)
         _init_session(url, user_token, app_token)
         version = args.glpi_image.rpartition(":")[2]
@@ -248,6 +281,7 @@ def main(argv: list[str]) -> int:
                 "-m",
                 "pytest",
                 "tests/integration/test_glpi_contract.py",
+                "tests/integration/test_glpi_large.py",
                 "-m",
                 "integration",
                 "-v",

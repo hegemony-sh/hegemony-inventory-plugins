@@ -88,7 +88,12 @@ def _rel(rel: str, target: str, source: str) -> RelationshipMapping:
 #: family each becomes. A port or an address on any other type keeps its raw columns
 #: and has no edge.
 ITEM_FAMILIES: Mapping[str, str] = MappingProxyType(
-    {"NetworkEquipment": "network_equipment", "Computer": "computer"}
+    {
+        "NetworkEquipment": "network_equipment",
+        "Computer": "computer",
+        "Phone": "phone",
+        "Printer": "printer",
+    }
 )
 
 #: Attributes every dated GLPI item carries.
@@ -134,6 +139,11 @@ class GlpiObjectType:
     @property
     def id(self) -> str:
         return ID_PREFIX + self.name
+
+    @property
+    def dated(self) -> bool:
+        """Whether GLPI stamps this family's rows with ``date_mod``, which delta reads use."""
+        return any(attr.path == "date_mod" for attr in self.attributes.values())
 
     @property
     def endpoint(self) -> str:
@@ -241,6 +251,56 @@ _HARDWARE_RELATIONSHIPS = (
     _rel("manufacturer", "manufacturer", "manufacturers_id"),
 )
 _NOT_TEMPLATES: Mapping[str, str] = MappingProxyType({"is_template": "^0$"})
+#: An edge to the asset a row belongs to, one per family an ``itemtype`` can name.
+_ITEM_EDGES = tuple(_rel(target, target, f"_item.{target}") for target in ITEM_FAMILIES.values())
+
+
+def _hardware(
+    *, model: str, kind: str | None, extra: Mapping[str, Attr] | None = None
+) -> dict[str, Attr]:
+    """The attributes an asset with a model (and a type, when it has one) carries."""
+    attributes = {
+        "name": _text("name"),
+        "serial": _text("serial"),
+        "asset_tag": _text("otherserial"),
+        "status": _name("states_id"),
+        "location": _name("locations_id"),
+        "manufacturer": _name("manufacturers_id"),
+        "model": _name(model),
+    }
+    if kind:
+        attributes["type"] = _name(kind)
+    return {**attributes, **(extra or {}), **_ENTITY, **_DATED}
+
+
+def _hardware_keys(model: str, kind: str | None) -> tuple[str, ...]:
+    keys = ("entities_id", "states_id", "locations_id", "manufacturers_id", model)
+    return (*keys, kind) if kind else keys
+
+
+def _dropdown(
+    name: str, itemtype: str, display_name: str, plural: str, description: str, form: str
+) -> GlpiObjectType:
+    """A model or type dropdown: a name, a comment, and a product number on a model."""
+    attributes: dict[str, Attr] = {"name": _text("name"), "comment": _text("comment")}
+    columns: tuple[str, ...] = ("name", "comment")
+    search: tuple[str, ...] = ("name", "comment")
+    if itemtype.endswith("Model"):
+        attributes["product_number"] = _text("product_number")
+        columns = ("name", "product_number")
+        search = ("name", "product_number", "comment")
+    return GlpiObjectType(
+        name=name,
+        itemtype=itemtype,
+        group="Setup",
+        display_name=display_name,
+        plural=plural,
+        description=description,
+        columns=columns,
+        search_fields=search,
+        attributes={**attributes, **_DATED},
+        form=form,
+    )
 
 
 OBJECT_TYPES: tuple[GlpiObjectType, ...] = (
@@ -335,6 +395,126 @@ OBJECT_TYPES: tuple[GlpiObjectType, ...] = (
         base_search=_NOT_TEMPLATES,
         with_networkports=True,
         form="computer",
+    ),
+    GlpiObjectType(
+        name="phone",
+        itemtype="Phone",
+        group="Assets",
+        display_name="Phone",
+        plural="Phones",
+        description="GLPI phones (Assets > Phones), IP phones included.",
+        columns=(*_HARDWARE_COLUMNS, "primary_ip4"),
+        search_fields=("name", "serial", "asset_tag", "comment"),
+        attributes=_hardware(
+            model="phonemodels_id",
+            kind="phonetypes_id",
+            extra={
+                "contact": _text("contact"),
+                "brand": _text("brand"),
+                "number_line": _text("number_line"),
+                "uuid": _text("uuid"),
+                "comment": _text("comment"),
+                "is_dynamic": _int("is_dynamic"),
+                **_ADDRESSES,
+            },
+        ),
+        relationships=(
+            *_HARDWARE_RELATIONSHIPS,
+            _rel("model", "phone_model", "phonemodels_id"),
+            _rel("type", "phone_type", "phonetypes_id"),
+        ),
+        keys_names=_hardware_keys("phonemodels_id", "phonetypes_id"),
+        base_search=_NOT_TEMPLATES,
+        with_networkports=True,
+        form="phone",
+    ),
+    GlpiObjectType(
+        name="printer",
+        itemtype="Printer",
+        group="Assets",
+        display_name="Printer",
+        plural="Printers",
+        description="GLPI printers (Assets > Printers).",
+        columns=(*_HARDWARE_COLUMNS, "primary_ip4"),
+        search_fields=("name", "serial", "asset_tag", "comment"),
+        attributes=_hardware(
+            model="printermodels_id",
+            kind="printertypes_id",
+            extra={
+                "contact": _text("contact"),
+                "uuid": _text("uuid"),
+                "sysdescr": _text("sysdescr"),
+                "memory_size": _text("memory_size"),
+                "comment": _text("comment"),
+                "is_dynamic": _int("is_dynamic"),
+                **_ADDRESSES,
+            },
+        ),
+        relationships=(
+            *_HARDWARE_RELATIONSHIPS,
+            _rel("model", "printer_model", "printermodels_id"),
+            _rel("type", "printer_type", "printertypes_id"),
+        ),
+        keys_names=_hardware_keys("printermodels_id", "printertypes_id"),
+        base_search=_NOT_TEMPLATES,
+        with_networkports=True,
+        form="printer",
+    ),
+    GlpiObjectType(
+        name="rack",
+        itemtype="Rack",
+        group="Assets",
+        display_name="Rack",
+        plural="Racks",
+        description="GLPI racks (Assets > Racks).",
+        columns=(*_HARDWARE_COLUMNS, "number_units"),
+        search_fields=("name", "serial", "asset_tag", "comment"),
+        attributes=_hardware(
+            model="rackmodels_id",
+            kind="racktypes_id",
+            extra={
+                "number_units": _int("number_units"),
+                "width": _int("width"),
+                "height": _int("height"),
+                "depth": _int("depth"),
+                "max_power": _int("max_power"),
+                "max_weight": _int("max_weight"),
+                "comment": _text("comment"),
+            },
+        ),
+        relationships=(
+            *_HARDWARE_RELATIONSHIPS,
+            _rel("model", "rack_model", "rackmodels_id"),
+            _rel("type", "rack_type", "racktypes_id"),
+        ),
+        keys_names=_hardware_keys("rackmodels_id", "racktypes_id"),
+        base_search=_NOT_TEMPLATES,
+        form="rack",
+    ),
+    GlpiObjectType(
+        name="rack_item",
+        itemtype="Item_Rack",
+        group="Assets",
+        display_name="Rack Item",
+        plural="Rack Items",
+        description=(
+            "What is mounted in a rack, and where: the rack, the item and its lowest unit."
+        ),
+        columns=("rack", "itemtype", "items_id", "position", "orientation"),
+        search_fields=("itemtype",),
+        attributes={
+            "rack": _name("racks_id"),
+            "racks_id": _int("racks_id"),
+            "itemtype": _text("itemtype"),
+            "items_id": _int("items_id"),
+            "position": _int("position"),
+            "orientation": _int("orientation"),
+            "hpos": _int("hpos"),
+            "is_reserved": _int("is_reserved"),
+        },
+        relationships=(_rel("rack", "rack", "racks_id"), *_ITEM_EDGES),
+        keys_names=("racks_id",),
+        item_links=(("itemtype", "items_id"),),
     ),
     GlpiObjectType(
         name="location",
@@ -493,6 +673,44 @@ OBJECT_TYPES: tuple[GlpiObjectType, ...] = (
         attributes={"name": _text("name"), "comment": _text("comment"), **_DATED},
         form="computertype",
     ),
+    _dropdown(
+        "phone_model", "PhoneModel", "Phone Model", "Phone Models", "Models of phone.", "phonemodel"
+    ),
+    _dropdown(
+        "phone_type",
+        "PhoneType",
+        "Phone Type",
+        "Phone Types",
+        "Kinds of phone, such as desk or conference.",
+        "phonetype",
+    ),
+    _dropdown(
+        "printer_model",
+        "PrinterModel",
+        "Printer Model",
+        "Printer Models",
+        "Models of printer.",
+        "printermodel",
+    ),
+    _dropdown(
+        "printer_type",
+        "PrinterType",
+        "Printer Type",
+        "Printer Types",
+        "Kinds of printer, such as laser or label.",
+        "printertype",
+    ),
+    _dropdown(
+        "rack_model", "RackModel", "Rack Model", "Rack Models", "Models of rack.", "rackmodel"
+    ),
+    _dropdown(
+        "rack_type",
+        "RackType",
+        "Rack Type",
+        "Rack Types",
+        "Kinds of rack, such as open frame or cabinet.",
+        "racktype",
+    ),
     GlpiObjectType(
         name="network_port",
         itemtype="NetworkPort",
@@ -519,11 +737,7 @@ OBJECT_TYPES: tuple[GlpiObjectType, ...] = (
             "entity": _name("entities_id"),
             **_DATED,
         },
-        relationships=(
-            _rel("network_equipment", "network_equipment", "_item.network_equipment"),
-            _rel("computer", "computer", "_item.computer"),
-            _rel("entity", "entity", "entities_id"),
-        ),
+        relationships=(*_ITEM_EDGES, _rel("entity", "entity", "entities_id")),
         keys_names=("entities_id",),
         item_links=(("itemtype", "items_id"),),
         form="networkport",
@@ -549,11 +763,7 @@ OBJECT_TYPES: tuple[GlpiObjectType, ...] = (
             "is_dynamic": _int("is_dynamic"),
             "entity": _name("entities_id"),
         },
-        relationships=(
-            _rel("network_equipment", "network_equipment", "_item.network_equipment"),
-            _rel("computer", "computer", "_item.computer"),
-            _rel("entity", "entity", "entities_id"),
-        ),
+        relationships=(*_ITEM_EDGES, _rel("entity", "entity", "entities_id")),
         keys_names=("entities_id",),
         item_links=(("mainitemtype", "mainitems_id"),),
     ),
