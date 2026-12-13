@@ -575,6 +575,36 @@ async def test_a_row_read_twice_is_kept_once(glpi):
     assert [o.external_id for o in objects] == ["1", "2", "3", "4"]
 
 
+async def test_a_full_read_keeps_no_ids_from_page_to_page(glpi, monkeypatch):
+    """Ids rise within one read, so the last id read is enough: memory stays a page."""
+    from hegemony_inventory_glpi import provider as provider_module
+
+    reads: list[Any] = []
+    original = provider_module._Read
+
+    def recorded(*args: Any, **kwargs: Any) -> Any:
+        read = original(*args, **kwargs)
+        reads.append(read)
+        return read
+
+    monkeypatch.setattr(provider_module, "_Read", recorded)
+    rows = [{"id": i} for i in range(1, 201)]
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        start, end = (
+            int(n) for n in parse_qs(urlsplit(str(request.url)).query)["range"][0].split("-")
+        )
+        page = rows[start : end + 1]
+        return httpx.Response(
+            206, json=page, headers={"Content-Range": f"{start}-{start + len(page) - 1}/200"}
+        )
+
+    glpi.routes[f"{API}/Manufacturer"] = answer
+    objects = await _provider({"page_size": 10}).list_objects("glpi.manufacturer", context=_ctx())
+    assert [o.external_id for o in objects] == [str(i) for i in range(1, 201)]
+    assert reads and all(not read.seen for read in reads)
+
+
 class _LiveRows:
     """A GLPI table that changes between requests, paged as GLPI pages it.
 
