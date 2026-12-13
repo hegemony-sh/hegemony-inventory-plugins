@@ -72,13 +72,14 @@ def _address(index: int) -> str:
 def _bulk(api, itemtype: str, payloads: list[dict]) -> list[str]:
     """Create many items in one request; GLPI answers with one entry per item.
 
-    A partial success (207) names a failed item with ``id: false``. The items that were
-    made are purged before failing, so nothing is left behind for the teardown to miss.
+    A partial success (207) wraps the entries in an error envelope and names a failed
+    item with ``id: false``. The items that were made are purged before failing, so
+    nothing is left behind for the teardown to miss.
     """
     response = api.post(itemtype, json={"input": payloads})
     if response.status_code >= 400:
         raise AssertionError(f"POST {itemtype}: {response.status_code} {response.text[:2000]}")
-    made = response.json()
+    made = glpi_seed.bulk_entries(response.json())
     ids = [
         str(entry["id"])
         for entry in made

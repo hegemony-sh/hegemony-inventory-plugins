@@ -44,6 +44,20 @@ def client() -> Iterator[httpx.Client]:
         api.get("killSession").raise_for_status()
 
 
+def bulk_entries(body: Any) -> list[Any]:
+    """The per-item entries of a bulk create's answer, one for each item sent.
+
+    A full success is the list itself. A partial one (207) wraps it in GLPI's error
+    envelope, ``["ERROR_GLPI_PARTIAL_ADD", [{"id": 12}, {"id": false}]]``. Anything
+    else holds no entries.
+    """
+    if not isinstance(body, list):
+        return []
+    if len(body) == 2 and isinstance(body[0], str) and isinstance(body[1], list):
+        return body[1]
+    return body
+
+
 def create(api: httpx.Client, itemtype: str, payload: Mapping[str, Any]) -> str:
     response = api.post(itemtype, json={"input": payload})
     if response.status_code >= 400:
