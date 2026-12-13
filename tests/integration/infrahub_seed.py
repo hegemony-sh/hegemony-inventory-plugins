@@ -310,7 +310,16 @@ def _delete_errors(api: httpx.Client, kind: str, ids: list[str]) -> list[Any]:
     # Only a GraphQL answer counts; a proxy's 503 or an HTML page deleted nothing.
     if not isinstance(payload, dict) or (response.status_code >= 400 and not errors):
         raise AssertionError(f"delete {kind}: {response.status_code} {response.text[:2000]}")
-    return list(errors or [])
+    if errors:
+        return list(errors)
+    # No errors: every delete in the mutation must say it is done.
+    data = payload.get("data")
+    results = [
+        data.get(f"m{index}") if isinstance(data, dict) else None for index in range(len(ids))
+    ]
+    if not all(isinstance(result, dict) and result.get("ok") is True for result in results):
+        raise AssertionError(f"delete {kind}: {response.status_code} {response.text[:2000]}")
+    return []
 
 
 def delete(api: httpx.Client, kind: str, ids: Iterable[str], *, chunk: int = 100) -> None:
