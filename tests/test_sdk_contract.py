@@ -54,6 +54,10 @@ MINIMAL_CONFIG: dict[str, dict[str, Any]] = {
         "username": "inventory",
         "secret_ref": "{{ secret('vault://inventory/servicenow/password') }}",
     },
+    "infrahub": {
+        "url": "https://infrahub.example",
+        "token_ref": "{{ secret('vault://inventory/infrahub/token') }}",
+    },
 }
 
 
