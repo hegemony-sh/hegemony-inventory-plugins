@@ -7,9 +7,9 @@ name: Integration (NetBox)
 
 # The NetBox provider against a real NetBox of every minor version we support.
 # NetBox runs from a source checkout with PostgreSQL and Redis as service
-# containers, as in the netbox-hegemony repository's CI; it needs no secret, so a
-# fork's pull request runs it like any other. scripts/run_netbox_integration.py
-# does the work, the same script `task test:integration:netbox` runs locally.
+# containers; it needs no secret, so a fork's pull request runs it like any
+# other. scripts/run_netbox_integration.py does the work, the same script
+# `task test:integration:netbox` runs locally.
 # Each job runs the shared provider contract (tests/integration/
 # test_netbox_contract.py) and the large-data tests (test_netbox_large.py).
 #

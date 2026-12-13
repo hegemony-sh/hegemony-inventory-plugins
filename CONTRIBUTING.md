@@ -149,8 +149,8 @@ nightly also against the newest NetBox release.
 
 [`scripts/run_netbox_integration.py`](scripts/run_netbox_integration.py) does
 the work in CI and locally. It runs NetBox from a source checkout, with
-PostgreSQL and Redis from the environment, as the `netbox-hegemony`
-repository's CI does. To run it on a laptop with a local PostgreSQL and Redis:
+PostgreSQL and Redis from the environment. To run it on a laptop with a local
+PostgreSQL and Redis:
 
 ```bash
 git clone --depth 1 --branch v4.7.7 https://github.com/netbox-community/netbox ~/src/netbox
