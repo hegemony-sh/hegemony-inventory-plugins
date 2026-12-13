@@ -1,3 +1,55 @@
+## [0.11.0](https://github.com/hegemony-sh/hegemony-inventory-plugins/compare/v0.10.0...v0.11.0) (2026-12-13)
+
+### Features
+
+* **glpi:** delta reads, entity scoping, phones, printers and racks ([d453a03](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/d453a03017757771e15e4a4f227feee326bb720f))
+* **infrahub:** add an Infrahub inventory provider ([37f1134](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/37f113475253ef5717a41898fccd35e9d3aac26b))
+* **jira:** read only what changed since the last sync ([83c3860](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/83c3860980f43a5b1f562f85deb52c06ccfb72aa))
+* **nautobot:** link IP addresses to the interfaces they are assigned to ([114c20b](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/114c20bcd0df9baca3f1dca4197b4a57ba1e9006))
+* **nautobot:** offer each custom field as an attribute of its own ([e965997](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/e965997ccde058d99ce822a92ab03e716e441516))
+* **nautobot:** offer the models of installed Nautobot apps as families ([19d79b1](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/19d79b1f6d9c351baa4fe0006abb930148b41fe8))
+* **nautobot:** scope a provider to one Nautobot tenant ([6a30617](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/6a306174647e73437f244eb10c5f12e8e0884fda))
+* **servicenow:** add a rack family ([b38d3af](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/b38d3af460e96a856b0eb558f63c132265419c7e))
+* **servicenow:** link a network adapter to its CI by the CI's class ([cdb632c](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/cdb632c1d2c26e9d68a97301363ec4286788c3c3))
+* **servicenow:** read CI relationships as edges, opt-in ([45888f8](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/45888f823bf56198bc2aa8853a53035a27ff713e))
+
+### Bug Fixes
+
+* **glpi:** drop a stored legacy SSH mapping with a warning instead of refusing it ([5f5f211](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/5f5f2112a077127edf7d1094797e3c6a26fd5930))
+* **glpi:** hold a page of ids, not the family, on a full read ([3de414e](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/3de414ebc9ecdc882208e809c2a51a198b9e9fe3))
+* **glpi:** page by Content-Range, and read without markers if the clock fails ([0ce42de](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/0ce42dea166ace111b83f3bd6b8c66dd7b169b6e))
+* **glpi:** refuse a legacy SSH mapping and correct ServiceNow paging docs ([3a0e5fc](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/3a0e5fce75766b733b696af0d11d87d73e85c9e7))
+* **glpi:** refuse a page that cannot move on at offset 0 too ([b480033](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/b48003308da16d113fad85c00d7ff9aa34bb81ce))
+* **http:** bound each attempt in time and keep no blank token ([b84eeee](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/b84eeee097fb8a3a9a0d34c4bc3d25320e90ba46))
+* **http:** share one deadline across an attempt's auth fallbacks ([cdcb9d2](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/cdcb9d2b4d6c6a8a3f661dcc686941610faf8bdd))
+* **infrahub:** address review of keys, scope and paging ([93c3730](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/93c3730f6945400ba56c007486f85e26d9da0769))
+* **infrahub:** give unusual attribute names a reversible key ([b764d58](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/b764d58bcb6be8c0ec70356ea008cc865df8cdfe))
+* **infrahub:** hold ids for one page, not the whole read ([d44ed86](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/d44ed868abd93d6cab191796b1221adb2af1266e))
+* **infrahub:** keep colliding field names and hold stored mappings to includes ([cf73cae](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/cf73caea41e5164ec406d3ca964533f1cc14a103))
+* **infrahub:** keep hashed attribute keys apart ([f4dd092](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/f4dd092d878392a5f6033b8c92d96bc78ce8287a))
+* **jira:** cap a paged read's markers at the moment the read began ([dec3561](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/dec35612427e6a30e9d84fc13779f3b7934c5778))
+* **jira:** point an edge to a child type's object into the child's family ([7e13ef4](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/7e13ef44c7e5d75a9f8a6377d0baef9cc5a56a02))
+* **nautobot:** harden app schema reading and tenant-scoped get_object ([3ad0732](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/3ad0732eaedafd0eef3d0331c56432af8fa00300))
+* **nautobot:** warn when a filter key names an app family not served ([5d11c57](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/5d11c572ff00662165214aa8c2abbca0c97d762b))
+* **servicenow:** cap markers before the first request, and drop them without a clock ([04537fa](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/04537fab0980f2ebdb3bcc01b81d26d5deede125))
+* **servicenow:** catch every changed relationship and move the marker past it ([cd2d43a](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/cd2d43a6e238d2c5d4c30bc717c3f5205ef6d791))
+* **servicenow:** keep relationship changes made during a read ahead of the marker ([600092a](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/600092a66acaa25bd73af12c9dc6566192defad8))
+* **servicenow:** name relationship edges from the type's stored name, accents folded ([31efaf0](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/31efaf01d1057bed84dad25fe2068d52c041f877))
+
+
+### Package versions at this tag
+
+| Package | Version | Published by this release |
+| --- | --- | --- |
+| `hegemony-inventory-sdk` | 0.6.3 |  |
+| `hegemony-inventory-netbox` | 0.11.0 | yes |
+| `hegemony-inventory-git` | 0.6.3 |  |
+| `hegemony-inventory-nautobot` | 0.11.0 | yes |
+| `hegemony-inventory-glpi` | 0.11.0 | yes |
+| `hegemony-inventory-jira` | 0.11.0 | yes |
+| `hegemony-inventory-servicenow` | 0.11.0 | yes |
+| `hegemony-inventory-infrahub` | 0.11.0 | yes |
+
 ## [0.10.0](https://github.com/hegemony-sh/hegemony-inventory-plugins/compare/v0.9.0...v0.10.0) (2026-12-12)
 
 ### Features

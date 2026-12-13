@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.11.0 (2026-12-13)
+
+### Features
+
+- add a rack family (b38d3af)
+- read CI relationships as edges, opt-in (45888f8)
+- link a network adapter to its CI by the CI's class (cdb632c)
+
+### Bug fixes
+
+- share one deadline across an attempt's auth fallbacks (cdcb9d2)
+- bound each attempt in time and keep no blank token (b84eeee)
+- cap markers before the first request, and drop them without a clock (04537fa)
+- keep relationship changes made during a read ahead of the marker (600092a)
+- name relationship edges from the type's stored name, accents folded (31efaf0)
+- catch every changed relationship and move the marker past it (cd2d43a)
+- refuse a legacy SSH mapping and correct ServiceNow paging docs (3a0e5fc)
+
+
 ## 0.10.0 (2026-12-12)
 
 ### Features

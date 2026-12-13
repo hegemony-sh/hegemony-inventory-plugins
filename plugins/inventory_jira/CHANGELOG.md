@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.11.0 (2026-12-13)
+
+### Features
+
+- read only what changed since the last sync (83c3860)
+
+### Bug fixes
+
+- share one deadline across an attempt's auth fallbacks (cdcb9d2)
+- bound each attempt in time and keep no blank token (b84eeee)
+- cap a paged read's markers at the moment the read began (dec3561)
+- point an edge to a child type's object into the child's family (7e13ef4)
+
+
 ## 0.10.0 (2026-12-12)
 
 ### Bug fixes

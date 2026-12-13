@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.11.0 (2026-12-13)
+
+### Features
+
+- delta reads, entity scoping, phones, printers and racks (d453a03)
+
+### Bug fixes
+
+- share one deadline across an attempt's auth fallbacks (cdcb9d2)
+- bound each attempt in time and keep no blank token (b84eeee)
+- hold a page of ids, not the family, on a full read (3de414e)
+- refuse a page that cannot move on at offset 0 too (b480033)
+- page by Content-Range, and read without markers if the clock fails (0ce42de)
+- drop a stored legacy SSH mapping with a warning instead of refusing it (5f5f211)
+- refuse a legacy SSH mapping and correct ServiceNow paging docs (3a0e5fc)
+
+
 ## 0.10.0 (2026-12-12)
 
 ### Bug fixes

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.11.0 (2026-12-13)
+
+### Bug fixes
+
+- share one deadline across an attempt's auth fallbacks (cdcb9d2)
+- bound each attempt in time and keep no blank token (b84eeee)
+
+
 ## 0.10.0 (2026-12-12)
 
 ### Bug fixes

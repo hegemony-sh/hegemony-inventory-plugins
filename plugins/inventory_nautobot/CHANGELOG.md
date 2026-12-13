@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.11.0 (2026-12-13)
+
+### Features
+
+- offer the models of installed Nautobot apps as families (19d79b1)
+- scope a provider to one Nautobot tenant (6a30617)
+- offer each custom field as an attribute of its own (e965997)
+- link IP addresses to the interfaces they are assigned to (114c20b)
+
+### Bug fixes
+
+- share one deadline across an attempt's auth fallbacks (cdcb9d2)
+- bound each attempt in time and keep no blank token (b84eeee)
+- harden app schema reading and tenant-scoped get_object (3ad0732)
+- warn when a filter key names an app family not served (5d11c57)
+
+
 ## 0.10.0 (2026-12-12)
 
 ### Bug fixes
