@@ -295,26 +295,40 @@ def update_many(
     gql(api, f"mutation {{ {body} }}")
 
 
+def _delete_errors(api: httpx.Client, kind: str, ids: list[str]) -> list[Any]:
+    """Delete ``ids`` in one mutation; the GraphQL errors it answered with."""
+    body = " ".join(
+        f'm{index}: {kind}Delete(data: {{id: "{ident}"}}) {{ ok }}'
+        for index, ident in enumerate(ids)
+    )
+    response = api.post("/graphql/main", json={"query": f"mutation {{ {body} }}"})
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = None
+    errors = payload.get("errors") if isinstance(payload, dict) else None
+    # Only a GraphQL answer counts; a proxy's 503 or an HTML page deleted nothing.
+    if not isinstance(payload, dict) or (response.status_code >= 400 and not errors):
+        raise AssertionError(f"delete {kind}: {response.status_code} {response.text[:2000]}")
+    return list(errors or [])
+
+
 def delete(api: httpx.Client, kind: str, ids: Iterable[str], *, chunk: int = 100) -> None:
-    """Delete the objects; one already gone is not an error."""
+    """Delete the objects; one already gone is not an error.
+
+    A batch that answers with any error says nothing of the other ids in it, so its
+    ids are then deleted one at a time, and only "Unable to find the node" for that
+    one id counts as deleted.
+    """
     ids = [ident for ident in ids if ident]
     for start in range(0, len(ids), chunk):
         part = ids[start : start + chunk]
-        body = " ".join(
-            f'm{index}: {kind}Delete(data: {{id: "{ident}"}}) {{ ok }}'
-            for index, ident in enumerate(part)
-        )
-        response = api.post("/graphql/main", json={"query": f"mutation {{ {body} }}"})
-        try:
-            errors = response.json().get("errors") or []
-        except ValueError:
-            errors = None
-        # Only a GraphQL answer counts; a proxy's 503 or an HTML page deleted nothing.
-        if errors is None or (response.status_code >= 400 and not errors):
-            raise AssertionError(f"delete {kind}: {response.status_code} {response.text[:2000]}")
-        for error in errors:
-            if "Unable to find the node" not in str(error.get("message")):
-                raise AssertionError(f"delete {kind}: {error}")
+        if not _delete_errors(api, kind, part):
+            continue
+        for ident in part:
+            for error in _delete_errors(api, kind, [ident]):
+                if "Unable to find the node" not in str(error.get("message")):
+                    raise AssertionError(f"delete {kind} {ident}: {error}")
 
 
 @dataclass
