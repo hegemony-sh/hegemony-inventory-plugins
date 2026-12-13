@@ -125,7 +125,6 @@ def main(argv: list[str]) -> int:
         "INFRAHUB_INITIAL_AGENT_TOKEN": str(uuid.uuid4()),
         "INFRAHUB_SECURITY_SECRET_KEY": secrets.token_hex(32),
     }
-    code = 1
     try:
         print(f"Infrahub: starting {args.infrahub_image} as project {project}", flush=True)
         _compose(project, env, "up", "-d", "--quiet-pull")
