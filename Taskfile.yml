@@ -84,6 +84,13 @@ tasks:
     cmds:
       - uv run python scripts/run_glpi_integration.py --glpi-image {{.GLPI_IMAGE}} --mariadb-image {{.MARIADB_IMAGE}} -- {{.CLI_ARGS}}
 
+  test:integration:infrahub:
+    desc: "Run the Infrahub integration tests in a Docker compose project made for the run. Usage: task test:integration:infrahub INFRAHUB_IMAGE=registry.opsmill.io/opsmill/infrahub:1.12.5"
+    vars:
+      INFRAHUB_IMAGE: '{{.INFRAHUB_IMAGE | default "registry.opsmill.io/opsmill/infrahub:1.12.5"}}'
+    cmds:
+      - uv run python scripts/run_infrahub_integration.py --infrahub-image {{.INFRAHUB_IMAGE}} -- {{.CLI_ARGS}}
+
   test:integration:jira:
     desc: "Run the Jira Assets integration tests against a Jira Cloud site; only reads it. Needs JIRA_URL, JIRA_EMAIL and JIRA_API_TOKEN in the environment"
     requires:

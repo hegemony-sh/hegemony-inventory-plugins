@@ -17,6 +17,7 @@ PACKAGE_DIRS = (
     ROOT / "plugins" / "inventory_glpi",
     ROOT / "plugins" / "inventory_jira",
     ROOT / "plugins" / "inventory_servicenow",
+    ROOT / "plugins" / "inventory_infrahub",
 )
 
 PROVIDER_DIRS = PACKAGE_DIRS[1:]

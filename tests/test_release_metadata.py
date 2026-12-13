@@ -23,8 +23,10 @@ PACKAGE_PYPROJECTS = [
     ROOT / "plugins" / "inventory_glpi" / "pyproject.toml",
     ROOT / "plugins" / "inventory_jira" / "pyproject.toml",
     ROOT / "plugins" / "inventory_servicenow" / "pyproject.toml",
+    ROOT / "plugins" / "inventory_infrahub" / "pyproject.toml",
 ]
 PROVIDER_PYPROJECTS = PACKAGE_PYPROJECTS[1:]
+PROVIDERS = ("netbox", "git", "nautobot", "glpi", "jira", "servicenow", "infrahub")
 
 
 class RecordingRegistry:
@@ -74,14 +76,14 @@ def test_inventory_plugin_entry_points_are_declared() -> None:
     entries = entry_points(group="hegemony.inventory_plugins")
     by_name = {entry.name: entry for entry in entries}
 
-    assert {"netbox", "git", "nautobot", "glpi", "jira", "servicenow"} <= set(by_name)
+    assert set(PROVIDERS) <= set(by_name)
     # One registry for all of them, as the platform loads them: every provider can be
     # installed beside every other.
     registry = RecordingRegistry()
-    for name in ("netbox", "git", "nautobot", "glpi", "jira", "servicenow"):
+    for name in PROVIDERS:
         by_name[name].load()(registry)
 
-    assert set(registry.providers) == {"netbox", "git", "nautobot", "glpi", "jira", "servicenow"}
+    assert set(registry.providers) == set(PROVIDERS)
     assert {"ip_prefix", "ip_address", "vlan"} <= set(registry.object_types)
     assert {"nautobot.device", "nautobot.location"} <= set(registry.object_types)
     assert {"glpi.network_equipment", "glpi.location"} <= set(registry.object_types)

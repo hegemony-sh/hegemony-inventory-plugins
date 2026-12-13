@@ -1,0 +1,126 @@
+# SPDX-FileCopyrightText: 2025 OpsMill SAS
+# SPDX-FileCopyrightText: 2026 Rexonix s.r.o.
+# SPDX-FileContributor: Jakub Trávník <jakub.travnik@gmail.com>
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# Infrahub for the integration tests, started by scripts/run_infrahub_integration.py.
+#
+# Derived from docker-compose.yml in https://github.com/opsmill/infrahub at tag
+# infrahub-v1.12.5 (Apache-2.0); 1.11.12's differs only in settings left out here.
+# Changes: only the services a test run needs, one task worker, no restart policy,
+# no volumes (every run starts empty), analytics and anonymous access off, the
+# server published on the loopback address only, and every image and secret taken
+# from the environment, so CI runs the upstream images and a local run may use a
+# mirror. The secrets have no defaults: the runner makes new ones for every run.
+---
+x-infrahub: &infrahub
+  INFRAHUB_ANALYTICS_ENABLE: "false"
+  INFRAHUB_ALLOW_ANONYMOUS_ACCESS: "false"
+  INFRAHUB_BROKER_ADDRESS: message-queue
+  INFRAHUB_CACHE_ADDRESS: cache
+  INFRAHUB_DB_ADDRESS: database
+  INFRAHUB_DB_PASSWORD: admin
+  INFRAHUB_DB_USERNAME: neo4j
+  INFRAHUB_LOG_LEVEL: INFO
+  INFRAHUB_WORKFLOW_ADDRESS: task-manager
+  INFRAHUB_WORKFLOW_PORT: "4200"
+  INFRAHUB_SECURITY_SECRET_KEY: ${INFRAHUB_SECURITY_SECRET_KEY:?}
+  PREFECT_API_URL: http://task-manager:4200/api
+
+services:
+  message-queue:
+    image: ${RABBITMQ_IMAGE:-rabbitmq:4.2.1-management}
+    environment:
+      RABBITMQ_DEFAULT_USER: infrahub
+      RABBITMQ_DEFAULT_PASS: infrahub
+    healthcheck:
+      test: rabbitmq-diagnostics -q check_port_connectivity
+      interval: 5s
+      timeout: 30s
+      retries: 20
+
+  cache:
+    image: ${REDIS_IMAGE:-redis:8.4.0}
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep PONG"]
+      interval: 5s
+      retries: 10
+
+  database:
+    image: ${NEO4J_IMAGE:-neo4j:2026.05.0-community}
+    environment:
+      NEO4J_AUTH: neo4j/admin
+      NEO4J_dbms_security_procedures_unrestricted: "apoc.*"
+      NEO4J_dbms_security_auth__minimum__password__length: 4
+      # As upstream: works around a JVM fault on CPUs with AVX-512 VBMI.
+      NEO4J_server_jvm_additional: "-XX:-UseBASE64Intrinsics"
+    healthcheck:
+      test: wget -O /dev/null http://localhost:7474 || exit 1
+      interval: 2s
+      timeout: 10s
+      retries: 60
+
+  task-manager-db:
+    image: ${POSTGRES_IMAGE:-postgres:18-alpine}
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: prefect
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -q -d prefect -U postgres"]
+      interval: 5s
+      retries: 20
+
+  task-manager:
+    image: ${INFRAHUB_IMAGE:?}
+    command: >-
+      uvicorn --host 0.0.0.0 --port 4200 --factory
+      infrahub.prefect_server.app:create_infrahub_prefect
+    depends_on:
+      task-manager-db:
+        condition: service_healthy
+    environment:
+      PREFECT_API_DATABASE_CONNECTION_URL: postgresql+asyncpg://postgres:postgres@task-manager-db:5432/prefect
+    healthcheck:
+      test: curl -s -f -o /dev/null http://localhost:4200/api/health || exit 1
+      interval: 5s
+      retries: 60
+
+  infrahub-server:
+    image: ${INFRAHUB_IMAGE:?}
+    command: >-
+      gunicorn --config backend/infrahub/serve/gunicorn_config.py -w 2
+      --logger-class infrahub.serve.log.GunicornLogger infrahub.server:app
+    depends_on:
+      database:
+        condition: service_healthy
+      message-queue:
+        condition: service_healthy
+      cache:
+        condition: service_healthy
+      task-manager:
+        condition: service_healthy
+    environment:
+      <<: *infrahub
+      INFRAHUB_INITIAL_ADMIN_TOKEN: ${INFRAHUB_INITIAL_ADMIN_TOKEN:?}
+      INFRAHUB_INITIAL_AGENT_TOKEN: ${INFRAHUB_INITIAL_AGENT_TOKEN:?}
+    ports:
+      - "127.0.0.1:${INFRAHUB_PORT:-8000}:8000"
+    healthcheck:
+      test: curl -s -f -o /dev/null http://localhost:8000/api/config || exit 1
+      interval: 5s
+      retries: 60
+
+  task-worker:
+    image: ${INFRAHUB_IMAGE:?}
+    command: prefect worker start --type infrahubasync --pool infrahub-worker --with-healthcheck
+    depends_on:
+      - infrahub-server
+    environment:
+      <<: *infrahub
+      INFRAHUB_API_TOKEN: ${INFRAHUB_INITIAL_AGENT_TOKEN:?}
+      INFRAHUB_ADDRESS: http://infrahub-server:8000
+      INFRAHUB_INTERNAL_ADDRESS: http://infrahub-server:8000
+      INFRAHUB_GIT_REPOSITORIES_DIRECTORY: /opt/infrahub/git
+      INFRAHUB_TIMEOUT: "60"

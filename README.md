@@ -37,6 +37,7 @@ ships as opt-in wheels:
 | [`hegemony-inventory-glpi`](https://pypi.org/project/hegemony-inventory-glpi/) | [`plugins/inventory_glpi`](plugins/inventory_glpi) | Reads network devices, locations and other object families from a GLPI instance over its REST API. |
 | [`hegemony-inventory-jira`](https://pypi.org/project/hegemony-inventory-jira/) | [`plugins/inventory_jira`](plugins/inventory_jira) | Reads the object types of Jira Assets schemas as object families, with devices and sites from the types you name, and delta reads. |
 | [`hegemony-inventory-servicenow`](https://pypi.org/project/hegemony-inventory-servicenow/) | [`plugins/inventory_servicenow`](plugins/inventory_servicenow) | Reads network gear, servers, locations and other CMDB tables over the ServiceNow Table API, with delta reads. |
+| [`hegemony-inventory-infrahub`](https://pypi.org/project/hegemony-inventory-infrahub/) | [`plugins/inventory_infrahub`](plugins/inventory_infrahub) | Reads every node kind of an Infrahub branch as an object family over GraphQL, with devices and sites from the kinds you bind, and delta reads. |
 
 Each release is one semver tag, `vX.Y.Z`, started by a maintainer. It bumps and
 publishes only the packages with a releasable change since the last release, and
@@ -86,7 +87,8 @@ new minor version (see [Contributing](CONTRIBUTING.md#releasing)).
   [Nautobot](plugins/inventory_nautobot/README.md),
   [GLPI](plugins/inventory_glpi/README.md),
   [Jira Assets](plugins/inventory_jira/README.md),
-  [ServiceNow](plugins/inventory_servicenow/README.md) and
+  [ServiceNow](plugins/inventory_servicenow/README.md),
+  [Infrahub](plugins/inventory_infrahub/README.md) and
   [Git](plugins/inventory_git/README.md).
 
 ## Install From A Release
