@@ -39,6 +39,16 @@ SPDX expression and `license-files`, and holds a copy of each named text from
 `*.dist-info/licenses/`. `scripts/package_licenses.py` writes the copies;
 `task licenses:packages`, a test and the wheel smoke install check them.
 
+## Third-party test files
+
+[`tests/integration/infrahub-compose.yml`](tests/integration/infrahub-compose.yml),
+which starts Infrahub for the Infrahub integration tests, is derived from the
+`docker-compose.yml` of [Infrahub](https://github.com/opsmill/infrahub) by OpsMill
+SAS and keeps its licence, **Apache-2.0**, with upstream attribution and local
+changes recorded in the file. Its licence text is in
+[LICENSES/Apache-2.0.txt](LICENSES/Apache-2.0.txt). It is a test file, not part of
+any wheel, and does not change the licenses of the project's code or plugin wheels.
+
 ## Code of Conduct
 
 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) adapts Contributor Covenant 2.1 by
