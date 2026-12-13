@@ -958,6 +958,31 @@ async def test_an_object_added_in_front_during_a_read_is_not_read_twice(infrahub
     assert set(ids) >= {_id(n) for n in range(1, 7)}
 
 
+async def test_a_streamed_read_keeps_no_ids_from_page_to_page(infrahub, monkeypatch):
+    """Memory held across pages stays the same however large the family is."""
+    infrahub.objects["InfraDevice"] = _many(200)
+    reads: list[Any] = []
+
+    class Recording(provider_module._Read):
+        __slots__ = ()
+
+        def __init__(self) -> None:
+            super().__init__()
+            reads.append(self)
+
+    monkeypatch.setattr(provider_module, "_Read", Recording)
+    provider = _provider({"page_size": 10})
+    mapping = await _mapping()
+    count = 0
+    async for page in provider.iter_object_pages(
+        DEVICES, context=_ctx("sync", object_mapping=mapping)
+    ):
+        count += len(page)
+    assert count == 200
+    assert reads
+    assert not any(getattr(read, "seen", None) for read in reads)
+
+
 async def test_an_object_sent_twice_is_kept_once(infrahub):
     infrahub.objects["InfraDevice"].insert(1, _device(1))
     objects = await _list(provider=_provider({"page_size": 2}))

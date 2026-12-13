@@ -57,7 +57,7 @@ from collections.abc import (
     Sequence,
 )
 from contextlib import aclosing, asynccontextmanager
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from time import monotonic
@@ -481,7 +481,6 @@ class _Read:
     """What one read has done so far, across every request it makes."""
 
     pages: int = 0
-    seen: set[str] = field(default_factory=set)
     #: When the first page's request reached Infrahub, if its answer says.
     started: str | None = None
 
@@ -879,11 +878,14 @@ class InfrahubInventoryProvider(InventoryProvider):
                 anchor, back = max(0, anchor - back), back * 2
                 continue
             back = 1
+            # Ids come in order, so one from an earlier page is at or below ``last``;
+            # only a repeat on this page needs remembering, and only for this page.
+            # Holding every id read would grow with the family, not the page.
             fresh = []
+            kept: set[str] = set()
             for row, ident in zip(rows, ids, strict=True):
-                # Kept once, whether it repeats on this page or an earlier one.
-                if (last is None or ident > last) and ident not in read.seen:
-                    read.seen.add(ident)
+                if (last is None or ident > last) and ident not in kept:
+                    kept.add(ident)
                     fresh.append(row)
             if fresh:
                 yield fresh
