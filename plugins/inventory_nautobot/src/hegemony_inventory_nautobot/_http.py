@@ -537,6 +537,8 @@ class HttpSource:
                 client = await stack.enter_async_context(self.client())
             for attempt in range(RETRY_ATTEMPTS):
                 last_attempt = attempt == RETRY_ATTEMPTS - 1
+                # One deadline for the attempt, shared by every authorization it tries.
+                attempt_deadline = asyncio.get_running_loop().time() + deadline
                 for auth_index, authorization in enumerate(authorization_values):
                     # Case-blind, so a later header replaces an earlier one however
                     # either is spelled.
@@ -554,7 +556,7 @@ class HttpSource:
                         # timeout bounds each wait, and a source that sends a little
                         # before each wait runs out never trips it.
                         async with (
-                            asyncio.timeout(deadline),
+                            asyncio.timeout_at(attempt_deadline),
                             client.stream(method, url, headers=sent, content=content) as resp,
                         ):
                             status = resp.status_code

@@ -154,6 +154,25 @@ async def test_an_answer_that_drips_in_fails_at_the_attempt_deadline(http, monke
     assert loop.time() - started < 5
 
 
+async def test_an_authorization_fallback_shares_the_attempt_deadline(http):
+    # Each request alone fits the deadline (0.2 s); the refusal and the answer under the
+    # next scheme together do not, so every attempt times out.
+    async def refuse_slowly(request):
+        if request.headers["Authorization"].startswith("Token "):
+            await _pause(0.15)
+            return httpx.Response(401, json={"detail": "no"})
+
+        async def slow():
+            await _pause(0.15)
+            yield b'{"ok": true}'
+
+        return httpx.Response(200, content=slow())
+
+    source, _ = _source(http, timeout_seconds=0.05, auth_schemes=("Token", "Bearer"))
+    error = await _code(source, refuse_slowly)
+    assert error.envelope.code == ProviderErrorCode.TIMEOUT
+
+
 async def test_an_answer_inside_the_deadline_is_read(http):
     async def slow():
         await _pause(0.02)
