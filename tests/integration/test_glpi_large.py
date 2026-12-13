@@ -236,7 +236,9 @@ async def test_a_delta_read_returns_the_edits_not_the_family(bulk):
             response.raise_for_status()
 
     edit(bulk[:5], "first")
-    before = await read_family(glpi_provider(PROVIDER_ID, page_size=1000), FAMILY)
+    before = await read_family(
+        glpi_provider(PROVIDER_ID, page_size=1000, max_provider_pages=_budget(1000)), FAMILY
+    )
     marker = max(str(d.source_version["marker"]) for d in before)
     edit(bulk[5:10], "second")
 
@@ -307,7 +309,7 @@ async def test_rows_deleted_during_a_read_hide_no_other_row(bulk):
     last: it purges devices the other tests read.
     """
     gone = bulk[20:70]
-    provider = glpi_provider(PROVIDER_ID, page_size=100)
+    provider = glpi_provider(PROVIDER_ID, page_size=100, max_provider_pages=_budget(100))
     read: list[str] = []
     pages = provider.iter_object_pages(FAMILY, context=_ctx(f"sync:{FAMILY}"))
     async for page in pages:
