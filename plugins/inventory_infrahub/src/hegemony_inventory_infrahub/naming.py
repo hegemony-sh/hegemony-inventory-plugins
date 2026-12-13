@@ -43,6 +43,9 @@ RESERVED_KEYS = frozenset(
 )
 #: A family id is at most 100 characters; each part is kept well inside that.
 _MAX_SLUG = 45
+#: Hex digits of a name's SHA-256 a hashed key carries: 128 bits, so no two names a
+#: schema can hold share one by chance, and the key stays within 100 characters.
+_DIGEST = 32
 
 
 def slug(name: str) -> str:
@@ -74,13 +77,14 @@ def attribute_key(name: str) -> str:
     The name itself when it is a plain key: a letter, then letters and digits in runs
     joined by single underscores. A plain name that would shadow a descriptor key gets
     an ``attr__`` prefix. Any other name (``_x``, ``a__b``, ``9lives``) gets the prefix,
-    its slug and a hash of the name: ``attr__9lives__1a2b3c4d``.
+    its slug and a 128-bit hash of the name: ``attr__9lives__1a2b…`` (32 hex digits).
 
     The key depends on the name alone, so discovery and the bindings always agree, and
     no two names share one: a plain key has no double underscore, a prefixed plain name
-    has one, and a hashed key has two.
+    has one, and a hashed key has two. Two hashed keys could share one only through a
+    128-bit hash collision; the provider leaves the second name out should that happen.
     """
     if _PLAIN.match(name):
         return f"attr__{name}" if name in RESERVED_KEYS else name
-    digest = hashlib.sha256(name.encode()).hexdigest()[:8]
+    digest = hashlib.sha256(name.encode()).hexdigest()[:_DIGEST]
     return f"attr__{slug(name) or 'x'}__{digest}"

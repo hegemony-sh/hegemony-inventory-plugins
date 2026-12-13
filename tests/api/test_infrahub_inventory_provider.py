@@ -490,6 +490,30 @@ def test_no_two_names_share_a_key():
     assert all(len(key) <= 100 for key in keys)
 
 
+def test_hashed_keys_carry_128_bits_of_the_name():
+    # 8 hex digits let ("a" * 45) + "__016374" and ("a" * 45) + "__084291" share a key.
+    first, second = "a" * 45 + "__016374", "a" * 45 + "__084291"
+    assert attribute_key(first) != attribute_key(second)
+    assert len(attribute_key(first).rpartition("__")[2]) == 32
+
+
+def test_a_second_name_with_a_taken_key_is_left_out(monkeypatch):
+    monkeypatch.setattr(provider_module, "attribute_key", lambda name: "shared")
+    shape = _shape(
+        {
+            "attributes": [
+                {"name": "first", "kind": "Text"},
+                {"name": "second", "kind": "Text"},
+            ],
+            "relationships": [
+                {"name": "third", "peer": "InfraDevice", "cardinality": "one"},
+            ],
+        }
+    )
+    assert [attribute.name for attribute in shape.attributes] == ["first"]
+    assert shape.relationships == ()
+
+
 def test_a_kind_keeps_every_attribute_and_relationship_whose_names_collide():
     shape = _shape(
         {

@@ -248,11 +248,14 @@ def _named_kinds(config: InfrahubProviderConfig) -> set[str]:
 def _shape(schema: Mapping[str, Any]) -> _Shape:
     """A node kind's attributes and relationships as the provider reads them.
 
-    Every name keeps a key of its own: see :func:`attribute_key`.
+    Every name keeps a key of its own: see :func:`attribute_key`. Should two names
+    still share a key, the first keeps it and the second is left out, so a binding to
+    one never reads the other's value.
     """
-    attributes: list[tuple[str, str, str]] = []
-    relationships: list[tuple[str, str, str, bool]] = []
+    attributes: list[tuple[str, str, str, str]] = []
+    relationships: list[tuple[str, str, str, str, bool]] = []
     seen: set[str] = set()
+    keys: set[str] = set()
     raw_attributes = schema.get("attributes")
     for item in raw_attributes if isinstance(raw_attributes, list) else []:
         if not isinstance(item, Mapping):
@@ -260,9 +263,11 @@ def _shape(schema: Mapping[str, Any]) -> _Shape:
         name, kind = item.get("name"), item.get("kind")
         if not isinstance(name, str) or not name or not isinstance(kind, str):
             continue
-        if kind in _SECRET_ATTRIBUTES or name in seen:
+        key = attribute_key(name)
+        if kind in _SECRET_ATTRIBUTES or name in seen or key in keys:
             continue
         seen.add(name)
+        keys.add(key)
         if kind in _INTEGER_ATTRIBUTES:
             typed = "integer"
         elif kind in _BOOLEAN_ATTRIBUTES:
@@ -273,7 +278,7 @@ def _shape(schema: Mapping[str, Any]) -> _Shape:
             typed = "any"
         else:
             typed = "string"
-        attributes.append((name, _label(item, name), typed))
+        attributes.append((name, key, _label(item, name), typed))
     raw_relationships = schema.get("relationships")
     for item in raw_relationships if isinstance(raw_relationships, list) else []:
         if not isinstance(item, Mapping):
@@ -287,18 +292,15 @@ def _shape(schema: Mapping[str, Any]) -> _Shape:
         # A many side of anything but an Attribute relationship is the far side of
         # another kind's relationship (a site's devices, a device's interfaces), and
         # can hold thousands; that kind's own edge says it already.
-        if (many and kind != "Attribute") or name in seen:
+        key = attribute_key(name)
+        if (many and kind != "Attribute") or name in seen or key in keys:
             continue
         seen.add(name)
-        relationships.append((name, _label(item, name), peer, many))
+        keys.add(key)
+        relationships.append((name, key, _label(item, name), peer, many))
     return _Shape(
-        tuple(
-            _Attribute(name, attribute_key(name), label, typed) for name, label, typed in attributes
-        ),
-        tuple(
-            _Relationship(name, attribute_key(name), label, peer, many)
-            for name, label, peer, many in relationships
-        ),
+        tuple(_Attribute(*attribute) for attribute in attributes),
+        tuple(_Relationship(*relationship) for relationship in relationships),
     )
 
 
