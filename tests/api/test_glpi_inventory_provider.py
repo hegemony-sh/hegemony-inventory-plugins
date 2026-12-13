@@ -514,6 +514,41 @@ async def test_a_page_that_cannot_move_on_is_refused(glpi):
     assert raised.value.envelope.code == ProviderErrorCode.PAGINATION_FAILED
 
 
+async def test_a_page_that_cannot_move_on_from_the_start_is_refused(glpi):
+    """At offset 0 too: one row while GLPI counts more fails on the first repeat."""
+    answers = iter([([{"id": 1}], "0-0/5"), ([{"id": 1}], "0-0/5")])
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        rows, content_range = next(answers)
+        return httpx.Response(206, json=rows, headers={"Content-Range": content_range})
+
+    glpi.routes[f"{API}/Location"] = answer
+    with pytest.raises(InventoryProviderError) as raised:
+        await _provider({"page_size": 1}).list_objects("glpi.location", context=_ctx())
+    assert raised.value.envelope.code == ProviderErrorCode.PAGINATION_FAILED
+    assert "counts more rows" in str(raised.value.envelope.message)
+    assert len(glpi.data_requests()) == 2
+
+
+async def test_a_page_size_of_one_still_reads_every_row(glpi):
+    """The first page has no boundary row, so a one-row first page moves on."""
+    answers = iter(
+        [
+            ([{"id": 1}], "0-0/3"),
+            ([{"id": 1}, {"id": 2}], "0-1/3"),
+            ([{"id": 2}, {"id": 3}], "1-2/3"),
+        ]
+    )
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        rows, content_range = next(answers)
+        return httpx.Response(206, json=rows, headers={"Content-Range": content_range})
+
+    glpi.routes[f"{API}/Location"] = answer
+    got = await _provider({"page_size": 1}).list_objects("glpi.location", context=_ctx())
+    assert [o.external_id for o in got] == ["1", "2", "3"]
+
+
 async def test_an_empty_family_is_one_request(glpi):
     glpi.routes[f"{API}/Vlan"] = []
     assert await _provider().list_objects("glpi.vlan", context=_ctx()) == []

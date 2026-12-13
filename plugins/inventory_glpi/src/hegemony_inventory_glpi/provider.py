@@ -571,6 +571,8 @@ class GlpiInventoryProvider(InventoryProvider):
                 yield [self._prepare(family, row) for row in fresh]
             if not rows:
                 return
+            # The first page asks for no boundary row, so one row there can still move on.
+            first = last is None
             last = max(ids[-1], last if last is not None else ids[-1])
             # The count decides: GLPI may send fewer rows than asked (its own cap on a
             # page) while more remain, and a short page then is not the end. Only
@@ -587,9 +589,9 @@ class GlpiInventoryProvider(InventoryProvider):
                 )
             if anchor + len(rows) >= total:
                 return
-            if len(rows) == 1 and anchor:
+            if len(rows) == 1 and not first:
                 # Only the boundary row came back, yet GLPI counts more: the next page
-                # would start in the same place.
+                # would start in the same place, at any offset, the first included.
                 raise self._http.error(
                     ProviderErrorCode.PAGINATION_FAILED,
                     "GLPI counts more rows than it sends",
