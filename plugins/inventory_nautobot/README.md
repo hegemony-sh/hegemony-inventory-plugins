@@ -43,7 +43,7 @@ picker.
 | `discover_app_models` | no | `false` | Also offer the models of installed Nautobot apps as families; see [Families from Nautobot apps](#families-from-nautobot-apps) |
 | `page_size` | no | `100` | Records requested per API page (1–1000). Nautobot renders a large page slowly: a page of 1,000 devices can take longer than the default 10 s `timeout_seconds`, so raise the timeout with the page size |
 | `delta_grace_seconds` | no | `300` | How far behind the recorded marker a delta read starts |
-| `timeout_seconds` | no | `10` | Per-request timeout |
+| `timeout_seconds` | no | `10` | Longest wait for each step of a request (connecting, each chunk of the answer). One attempt may take at most four times this in all, so an answer that keeps sending a little at a time still ends |
 | `max_response_bytes` | no | `67108864` | Largest response body this provider will read |
 
 Minimal config:

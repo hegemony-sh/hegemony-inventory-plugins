@@ -11,6 +11,7 @@ HTTP-backed provider reads its source under the same protections:
 - a response is read under a byte cap, not only a timeout (:meth:`HttpSource._read_capped`);
 - every URL that is sent, pagination links included, must stay on the configured origin;
 - a refusal's reason is read from a small prefix of its body, with the token masked;
+- each attempt has a total deadline, not only a timeout for each wait;
 - 429 and 5xx answers, timeouts and transport failures are retried with backoff, then
   reported under the SDK's error codes;
 - the token is resolved once per provider rather than once per request.
@@ -61,6 +62,9 @@ REFUSAL_WIRE_MAX_BYTES = 4 * REFUSAL_BODY_MAX_BYTES
 REFUSAL_DETAIL_MAX_CHARS = 300
 #: Attempts for one request: the first try and three retries.
 RETRY_ATTEMPTS = 4
+#: How many times ``timeout_seconds`` one attempt may take in all, from connecting to
+#: the last byte of the answer.
+ATTEMPT_DEADLINE_FACTOR = 4
 #: Authorization schemes recognised at the start of a stored token, so a token stored
 #: with its scheme is sent as it is rather than prefixed a second time.
 KNOWN_AUTH_SCHEMES = frozenset({"bearer", "token", "basic", "user_token"})
@@ -356,8 +360,9 @@ class HttpSource:
         if cached is not None and cached[0] == ref and now - cached[1] < TOKEN_REUSE_SECONDS:
             return cached[2]
         token = await self._services.resolve_secret_ref(ref, operation=operation)
-        # Only a token is kept: a secret not there yet is asked for again next time.
-        if token:
+        # Only a token is kept: a secret not there yet, or only blanks, is asked for
+        # again next time.
+        if token and token.strip():
             self._resolved_token = (ref, now, token)
         return token
 
@@ -526,6 +531,7 @@ class HttpSource:
         authorization_values = self.authorization_values(token)
         masked = (token, *secrets)
         content = None if json_body is None else json.dumps(json_body).encode()
+        deadline = self.settings.timeout_seconds * ATTEMPT_DEADLINE_FACTOR
         async with AsyncExitStack() as stack:
             if client is None:
                 client = await stack.enter_async_context(self.client())
@@ -544,10 +550,13 @@ class HttpSource:
                     try:
                         # Streamed: the status arrives before the body does, so an error
                         # response is read only as far as needed, and a success is read
-                        # under the cap.
-                        async with client.stream(
-                            method, url, headers=sent, content=content
-                        ) as resp:
+                        # under the cap. The deadline bounds the whole attempt: httpx's
+                        # timeout bounds each wait, and a source that sends a little
+                        # before each wait runs out never trips it.
+                        async with (
+                            asyncio.timeout(deadline),
+                            client.stream(method, url, headers=sent, content=content) as resp,
+                        ):
                             status = resp.status_code
                             if status in {401, 403}:
                                 if auth_index < len(authorization_values) - 1:
@@ -580,7 +589,7 @@ class HttpSource:
                             body = await self._read_capped(resp, operation)
                             response_headers = resp.headers
                         return HttpResponse(self._parse(body, operation), response_headers)
-                    except httpx.TimeoutException as exc:
+                    except (httpx.TimeoutException, TimeoutError) as exc:
                         if not last_attempt:
                             await asyncio.sleep(0.2 * (2**attempt))
                             break

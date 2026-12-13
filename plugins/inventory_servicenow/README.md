@@ -63,7 +63,7 @@ secret picker.
 | `page_size` | no | `100` | Records requested per page (1–1000) |
 | `ci_relationships` | no | `false` | Read CI relationships (`cmdb_rel_ci`) as edges; see [CI relationships](#ci-relationships) |
 | `delta_grace_seconds` | no | `300` | How far before the last marker a delta read starts; see [Delta reads](#delta-reads) |
-| `timeout_seconds` | no | `10` | Longest wait for each step of a request (connecting, each chunk of the answer), not for the whole request: a slow answer that keeps sending can take longer |
+| `timeout_seconds` | no | `10` | Longest wait for each step of a request (connecting, each chunk of the answer). One attempt may take at most four times this in all, so an answer that keeps sending a little at a time still ends |
 | `max_response_bytes` | no | `67108864` | Largest response body this provider will read |
 
 Minimal config:
