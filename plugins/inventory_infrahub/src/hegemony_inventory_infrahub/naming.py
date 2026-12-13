@@ -18,12 +18,15 @@ family carries (see :data:`RESERVED_KEYS`).
 
 from __future__ import annotations
 
+import hashlib
 import re
+from collections.abc import Iterable
 
 __all__ = [
     "KIND",
     "RESERVED_KEYS",
     "attribute_key",
+    "field_keys",
     "family_id",
     "slug",
     "split_kind",
@@ -74,3 +77,37 @@ def attribute_key(name: str) -> str:
     if not key or key in RESERVED_KEYS or not key[0].isalpha():
         return f"attr_{key}" if key else "attr_"
     return key
+
+
+def _suffixed(key: str, suffix: str) -> str:
+    return f"{key[: _MAX_SLUG - len(suffix) - 1].rstrip('_')}_{suffix}"
+
+
+def field_keys(names: Iterable[str]) -> dict[str, str]:
+    """A distinct key for each of a kind's attribute and relationship names.
+
+    Each name gets :func:`attribute_key` unless another name makes the same key, as
+    ``kind`` and ``attr_kind`` do, or two long names that share their first characters.
+    Then the name that is already its own key keeps it (else the first in sorted
+    order), and each other one gets a suffix from a hash of its name. The choice does
+    not depend on the order the schema lists the names in, so a stored mapping's keys
+    stay put.
+    """
+    groups: dict[str, list[str]] = {}
+    for name in dict.fromkeys(names):
+        groups.setdefault(attribute_key(name), []).append(name)
+    taken = set(groups)
+    keys: dict[str, str] = {}
+    for key, group in groups.items():
+        ordered = sorted(group, key=lambda name: (name != key, name))
+        keys[ordered[0]] = key
+        for name in ordered[1:]:
+            digest = hashlib.sha256(name.encode()).hexdigest()
+            size = 8
+            candidate = _suffixed(key, digest[:size])
+            while candidate in taken and size < len(digest):
+                size += 1
+                candidate = _suffixed(key, digest[:size])
+            taken.add(candidate)
+            keys[name] = candidate
+    return keys

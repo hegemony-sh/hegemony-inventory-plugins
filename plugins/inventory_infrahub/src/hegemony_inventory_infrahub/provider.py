@@ -93,7 +93,7 @@ from hegemony_inventory_sdk import (
 from ._http import HttpResponse, HttpSettings, HttpSource
 from .bindings import check_names, plan_bindings
 from .config import FAMILY_ID, InfrahubProviderConfig
-from .naming import attribute_key, family_id, split_kind
+from .naming import family_id, field_keys, split_kind
 
 logger = logging.getLogger(__name__)
 
@@ -239,11 +239,21 @@ def _label(item: Mapping[str, Any], name: str) -> str:
     return label.strip() if isinstance(label, str) and label.strip() else name
 
 
+def _named_kinds(config: InfrahubProviderConfig) -> set[str]:
+    """The kinds the config names: included, or bound as devices or sites."""
+    named = set(config.kinds.include) | set(config.device.kinds)
+    return named | {site.kind for site in config.sites}
+
+
 def _shape(schema: Mapping[str, Any]) -> _Shape:
-    """A node kind's attributes and relationships as the provider reads them."""
-    attributes: list[_Attribute] = []
-    relationships: list[_Relationship] = []
-    taken: set[str] = set()
+    """A node kind's attributes and relationships as the provider reads them.
+
+    Two names that make the same key (``kind`` and ``attr_kind``) both stay: see
+    :func:`field_keys`.
+    """
+    attributes: list[tuple[str, str, str]] = []
+    relationships: list[tuple[str, str, str, bool]] = []
+    seen: set[str] = set()
     raw_attributes = schema.get("attributes")
     for item in raw_attributes if isinstance(raw_attributes, list) else []:
         if not isinstance(item, Mapping):
@@ -251,12 +261,9 @@ def _shape(schema: Mapping[str, Any]) -> _Shape:
         name, kind = item.get("name"), item.get("kind")
         if not isinstance(name, str) or not name or not isinstance(kind, str):
             continue
-        if kind in _SECRET_ATTRIBUTES:
+        if kind in _SECRET_ATTRIBUTES or name in seen:
             continue
-        key = attribute_key(name)
-        if key in taken:
-            continue
-        taken.add(key)
+        seen.add(name)
         if kind in _INTEGER_ATTRIBUTES:
             typed = "integer"
         elif kind in _BOOLEAN_ATTRIBUTES:
@@ -267,7 +274,7 @@ def _shape(schema: Mapping[str, Any]) -> _Shape:
             typed = "any"
         else:
             typed = "string"
-        attributes.append(_Attribute(name, key, _label(item, name), typed))
+        attributes.append((name, _label(item, name), typed))
     raw_relationships = schema.get("relationships")
     for item in raw_relationships if isinstance(raw_relationships, list) else []:
         if not isinstance(item, Mapping):
@@ -281,14 +288,18 @@ def _shape(schema: Mapping[str, Any]) -> _Shape:
         # A many side of anything but an Attribute relationship is the far side of
         # another kind's relationship (a site's devices, a device's interfaces), and
         # can hold thousands; that kind's own edge says it already.
-        if many and kind != "Attribute":
+        if (many and kind != "Attribute") or name in seen:
             continue
-        key = attribute_key(name)
-        if key in taken:
-            continue
-        taken.add(key)
-        relationships.append(_Relationship(name, key, _label(item, name), peer, many))
-    return _Shape(tuple(attributes), tuple(relationships))
+        seen.add(name)
+        relationships.append((name, _label(item, name), peer, many))
+    keys = field_keys(seen)
+    return _Shape(
+        tuple(_Attribute(name, keys[name], label, typed) for name, label, typed in attributes),
+        tuple(
+            _Relationship(name, keys[name], label, peer, many)
+            for name, label, peer, many in relationships
+        ),
+    )
 
 
 def _selection(shape: _Shape, *, metadata: bool) -> str:
@@ -674,7 +685,15 @@ class InfrahubInventoryProvider(InventoryProvider):
     # -- object families ------------------------------------------------------------
 
     def _in_scope(self, kind: str) -> bool:
-        return kind not in self.config.kinds.exclude
+        """Whether discovery with the current config can still make a family of ``kind``.
+
+        The namespace rule needs the branch's schema, so a stored mapping is held only
+        to the exclude and include lists.
+        """
+        kinds = self.config.kinds
+        if kind in kinds.exclude:
+            return False
+        return not kinds.include or kind in _named_kinds(self.config)
 
     def _family(self, object_type: str, context: ProviderCallContext) -> _Family | None:
         mapping = context.object_mapping
@@ -688,7 +707,7 @@ class InfrahubInventoryProvider(InventoryProvider):
             # what the provider is configured to see.
             raise self._http.error(
                 ProviderErrorCode.MALFORMED_QUERY,
-                f"Infrahub kind {kind} is excluded from this provider; run Discover again",
+                f"Infrahub kind {kind} is outside this provider's kinds; run Discover again",
                 context.operation,
             )
         try:
@@ -1155,8 +1174,7 @@ class _Catalogue:
                 for item in namespaces
                 if isinstance(item, Mapping) and item.get("user_editable") is True
             }
-        named = set(config.kinds.include) | set(config.device.kinds)
-        named |= {site.kind for site in config.sites}
+        named = _named_kinds(config)
         #: Every node kind, by kind; a family is made of those in scope.
         self.nodes: dict[str, Mapping[str, Any]] = {}
         for item in schema.get("nodes") or []:

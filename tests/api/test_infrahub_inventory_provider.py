@@ -31,10 +31,17 @@ from hegemony_inventory_infrahub import (
 )
 from hegemony_inventory_infrahub.bindings import check_names, plan_bindings
 from hegemony_inventory_infrahub.config import InfrahubProviderConfig
-from hegemony_inventory_infrahub.naming import attribute_key, family_id, slug, split_kind
+from hegemony_inventory_infrahub.naming import (
+    attribute_key,
+    family_id,
+    field_keys,
+    slug,
+    split_kind,
+)
 from hegemony_inventory_infrahub.provider import (
     InfrahubInventoryProvider,
     _infrahub_detail,
+    _shape,
     _since,
     _spell,
     _started,
@@ -472,6 +479,39 @@ def test_names_become_keys():
     assert attribute_key("---") == "attr_"
 
 
+def test_names_that_make_one_key_each_keep_a_key_of_their_own():
+    long_a, long_b = "x" * 45 + "_alpha", "x" * 45 + "_beta"
+    names = ["kind", "attr_kind", long_a, long_b, "serial"]
+    keys = field_keys(names)
+    assert keys["attr_kind"] == "attr_kind"
+    assert keys["kind"].startswith("attr_kind_")
+    assert keys["serial"] == "serial"
+    assert len(set(keys.values())) == len(names)
+    assert all(len(key) <= 45 for key in (keys[long_a], keys[long_b]))
+    # The schema's order does not decide which name keeps the plain key.
+    assert field_keys(reversed(names)) == keys
+
+
+def test_a_kind_keeps_every_attribute_and_relationship_whose_names_collide():
+    shape = _shape(
+        {
+            "attributes": [
+                {"name": "kind", "kind": "Text"},
+                {"name": "attr_kind", "kind": "Text"},
+                {"name": "kind", "kind": "Text"},
+            ],
+            "relationships": [
+                {"name": "attr_kind", "peer": "InfraDevice", "cardinality": "one"},
+                {"name": "Kind", "peer": "InfraDevice", "cardinality": "one"},
+            ],
+        }
+    )
+    assert [attribute.name for attribute in shape.attributes] == ["kind", "attr_kind"]
+    assert [relationship.name for relationship in shape.relationships] == ["Kind"]
+    keys = [item.key for item in (*shape.attributes, *shape.relationships)]
+    assert len(set(keys)) == 3
+
+
 # -- config ------------------------------------------------------------------------------
 
 
@@ -631,6 +671,17 @@ async def test_include_exclude_and_bound_kinds_scope_the_families(infrahub):
             COUNTRIES, context=_ctx("sync", object_mapping=country)
         )
     assert raised.value.envelope.code == ProviderErrorCode.MALFORMED_QUERY
+    # So is a kind the include list no longer names, though nothing excludes it.
+    tags = (await _discover(_provider({"kinds": {"include": ["BuiltinTag"]}}))).mappings[TAGS]
+    narrowed = _provider({"kinds": {"include": ["LocationSite"]}})
+    with pytest.raises(InventoryProviderError) as raised:
+        await narrowed.list_objects(TAGS, context=_ctx("sync", object_mapping=tags))
+    assert raised.value.envelope.code == ProviderErrorCode.MALFORMED_QUERY
+    with pytest.raises(InventoryProviderError):
+        await narrowed.get_object(TAGS, "x", context=_ctx("get_object", object_mapping=tags))
+    # A bound device or site kind stays in scope under an include list.
+    assert narrowed._in_scope("InfraDevice")
+    assert narrowed._in_scope("LocationSite")
 
 
 async def test_a_schema_without_namespaces_leaves_out_infrahubs_own(infrahub, monkeypatch):
