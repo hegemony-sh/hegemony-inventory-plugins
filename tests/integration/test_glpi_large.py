@@ -61,13 +61,31 @@ def _address(index: int) -> str:
 
 
 def _bulk(api, itemtype: str, payloads: list[dict]) -> list[str]:
-    """Create many items in one request; GLPI answers with one entry per item."""
+    """Create many items in one request; GLPI answers with one entry per item.
+
+    A partial success (207) names a failed item with ``id: false``. The items that were
+    made are purged before failing, so nothing is left behind for the teardown to miss.
+    """
     response = api.post(itemtype, json={"input": payloads})
     if response.status_code >= 400:
         raise AssertionError(f"POST {itemtype}: {response.status_code} {response.text[:2000]}")
     made = response.json()
-    assert len(made) == len(payloads), made[:3]
-    return [str(entry["id"]) for entry in made]
+    ids = [
+        str(entry["id"])
+        for entry in made
+        if isinstance(entry, dict)
+        and isinstance(entry.get("id"), int)
+        and not isinstance(entry["id"], bool)
+        and entry["id"] > 0
+    ]
+    if len(made) != len(payloads) or len(ids) != len(payloads):
+        _purge_all(api, itemtype, ids)
+        failed = [entry for entry in made if not (isinstance(entry, dict) and entry.get("id"))]
+        raise AssertionError(
+            f"POST {itemtype}: {len(ids)} of {len(payloads)} made ({response.status_code}); "
+            f"failed: {failed[:3]}"
+        )
+    return ids
 
 
 def _purge_all(api, itemtype: str, ids: list[str]) -> None:
