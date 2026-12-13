@@ -323,6 +323,18 @@ class NautobotInventoryProvider(InventoryProvider):
                 f"Nautobot {object_type} {identifier!r} was not found",
                 context.operation,
             )
+        tenant = self.config.inventory_filter.tenant
+        if family.id == TENANT_TYPE_ID and tenant and _is_uuid(tenant):
+            # The scope already pins the tenant list to one id; any other tenant is
+            # outside it, and the same id in another spelling is that tenant.
+            if uuid.UUID(identifier) != uuid.UUID(tenant):
+                raise self._http.error(
+                    ProviderErrorCode.NOT_FOUND,
+                    f"Nautobot {object_type} {identifier} was not found within this "
+                    "provider's filters",
+                    context.operation,
+                )
+            identifier = tenant
         scope = self._scope(family, context.operation)
         if not scope:
             controls = urlencode((("depth", _DEPTH), *family.read_params))

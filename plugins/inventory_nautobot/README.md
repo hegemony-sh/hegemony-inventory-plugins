@@ -215,9 +215,10 @@ installed. If it cannot be read, discovery still returns every built-in family, 
 warning.
 
 An app family is generic. Each scalar property (text, number, boolean) becomes an
-attribute, a choice is stored as its value, a related object as its display name (rows
+attribute, a choice is stored as its value (typed as the value is), a related object as its display name (rows
 are read at depth 1), and `tags`, `custom_fields` and `last_updated` are kept as on the
-built-in families. The schema does not say which model a related object is, so app
+built-in families. OpenAPI 3.1 nullable types (`["integer", "null"]`) count as their
+one real type; a property that may be two real types is skipped. The schema does not say which model a related object is, so app
 families have no edges. A family whose endpoint filters on `last_updated` is read by
 delta; one that filters on `tenant` is scoped by `inventory_filter.tenant`, and any
 other is left out under a tenant unless listed in `tenant_scope_exemptions`.
@@ -227,7 +228,7 @@ families exist only after discovery. Discovery warns about each one this Nautobo
 not serve: a misspelled id in `queries` would leave the real family unfiltered.
 
 Reads go only to the app list endpoint discovery recorded; a stored mapping naming any
-other path is refused. Turning `discover_app_models` off stops the reads of app
+other path, including another app endpoint than the one its family id names, is refused. Turning `discover_app_models` off stops the reads of app
 families, and the next discovery no longer offers them.
 
 ## Custom fields

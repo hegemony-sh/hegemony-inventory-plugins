@@ -33,7 +33,13 @@ from .config import APP_ID_PREFIX
 #: An app's list endpoint as the schema names it (relative to ``/api``).
 _SCHEMA_PATH = re.compile(r"^/plugins/([a-z0-9][a-z0-9_-]*)/([a-z0-9][a-z0-9_-]*)/$")
 #: The same endpoint as a read requests it, which is all a handed-back mapping may name.
-ENDPOINT = re.compile(r"^/api/plugins/[a-z0-9][a-z0-9_-]*/[a-z0-9][a-z0-9_-]*/$")
+ENDPOINT = re.compile(r"^/api/plugins/([a-z0-9][a-z0-9_-]*)/([a-z0-9][a-z0-9_-]*)/$")
+
+
+def family_id(app: str, segment: str) -> str:
+    """The object type id of the app endpoint ``/api/plugins/<app>/<segment>/``."""
+    return f"{APP_ID_PREFIX}{app}.{segment}"
+
 
 #: Properties every Nautobot serializer carries that say nothing an operator reads:
 #: links, the type label, and the containers of related data.
@@ -95,14 +101,29 @@ class _Schema:
         return self.resolve(results.get("items") if isinstance(results, Mapping) else None)
 
 
-def _attribute(name: str, node: Mapping[str, Any]) -> Attr | None:
-    """One property as a stored attribute, or ``None`` when it is not one."""
+def _kind(node: Mapping[str, Any]) -> str | None:
+    """The one JSON type ``node`` declares, with OpenAPI 3.1's ``"null"`` member dropped.
+
+    OpenAPI 3.1 writes a nullable property as ``type: ["string", "null"]``; a union of
+    two real types has no single stored type, so it is ``None``.
+    """
     kind = node.get("type")
+    if isinstance(kind, str):
+        return kind
+    if isinstance(kind, list):
+        kinds = {member for member in kind if isinstance(member, str) and member != "null"}
+        if len(kinds) == 1:
+            return kinds.pop()
+    return None
+
+
+def _attribute(name: str, node: Mapping[str, Any], schema: _Schema) -> Attr | None:
+    """One property as a stored attribute, or ``None`` when it is not one."""
+    kind = _kind(node)
     if kind in _SCALARS:
         return Attr(name, str(kind))
     if kind == "array":
-        items = node.get("items")
-        item_kind = items.get("type") if isinstance(items, Mapping) else None
+        item_kind = _kind(schema.resolve(node.get("items")))
         # Tags keep the whole list, as on the built-in families; any other list of
         # related objects is a many-to-many field and not an attribute.
         if item_kind in _SCALARS or name == "tags":
@@ -111,8 +132,9 @@ def _attribute(name: str, node: Mapping[str, Any]) -> Attr | None:
     properties = node.get("properties")
     if kind == "object" and isinstance(properties, Mapping):
         if "value" in properties:
-            # A choice served as {value, label}.
-            return Attr(f"{name}.value")
+            # A choice served as {value, label}: stored as its value, typed as the value is.
+            value_kind = _kind(schema.resolve(properties["value"]))
+            return Attr(f"{name}.value", str(value_kind) if value_kind in _SCALARS else "string")
         if "id" in properties and "object_type" in properties:
             # A related object: read at depth 1, so it arrives with its display name.
             return Attr(f"{name}.display")
@@ -138,11 +160,11 @@ def app_families(document: Mapping[str, Any]) -> tuple[list[NautobotObjectType],
         if match is None or not isinstance(operation, Mapping):
             continue
         app, segment = match.groups()
-        family_id = f"{APP_ID_PREFIX}{app}.{segment}"
+        type_id = family_id(app, segment)
         try:
-            validate_object_type_id(family_id)
+            validate_object_type_id(type_id)
         except ValueError:
-            warnings.append(f"/api{path}: the id {family_id!r} is not a valid object type id")
+            warnings.append(f"/api{path}: the id {type_id!r} is not a valid object type id")
             continue
         component = schema.results_item(operation)
         properties = component.get("properties")
@@ -153,7 +175,7 @@ def app_families(document: Mapping[str, Any]) -> tuple[list[NautobotObjectType],
         for name, node in properties.items():
             if not isinstance(name, str) or name in _NOISE or name.startswith(CUSTOM_FIELD_PREFIX):
                 continue
-            attribute = _attribute(name, schema.resolve(node))
+            attribute = _attribute(name, schema.resolve(node), schema)
             if attribute is not None:
                 attributes[name] = attribute
         parameters = {
@@ -165,7 +187,7 @@ def app_families(document: Mapping[str, Any]) -> tuple[list[NautobotObjectType],
         singular = _titleize(_singular(segment))
         families.append(
             NautobotObjectType(
-                name=family_id.removeprefix(ID_PREFIX),
+                name=type_id.removeprefix(ID_PREFIX),
                 endpoint=f"/api{path}",
                 app=app,
                 display_name=singular,
@@ -191,7 +213,8 @@ def family_from_mapping(object_type: str, mapping: Any) -> NautobotObjectType | 
 
     The mapping comes back from the platform's store, so nothing in it is trusted to
     widen what this provider reads: the id must be an app id, and the endpoint an app
-    list endpoint on the configured Nautobot.
+    list endpoint on the configured Nautobot, and the very endpoint the id names, so a
+    mapping cannot read one app's model under another family's id.
     """
     if mapping is None or not object_type.startswith(APP_ID_PREFIX):
         return None
@@ -199,13 +222,14 @@ def family_from_mapping(object_type: str, mapping: Any) -> NautobotObjectType | 
         return None
     source = mapping.source or {}
     endpoint = str(source.get("endpoint", ""))
-    if not ENDPOINT.fullmatch(endpoint):
+    match = ENDPOINT.fullmatch(endpoint)
+    if match is None or family_id(*match.groups()) != object_type:
         return None
     field_map = dict(mapping.field_map or {})
     return NautobotObjectType(
         name=object_type.removeprefix(ID_PREFIX),
         endpoint=endpoint,
-        app=endpoint.split("/")[3],
+        app=match.group(1),
         display_name=object_type,
         plural=object_type,
         description="",

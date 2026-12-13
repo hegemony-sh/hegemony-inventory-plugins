@@ -11,6 +11,7 @@ in ``test_http_sources.py``; this module covers what is Nautobot's own.
 
 from __future__ import annotations
 
+import copy
 from dataclasses import replace
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -660,6 +661,31 @@ async def test_the_tenant_family_is_scoped_to_the_tenant_itself(nautobot, tenant
     assert "tenant" not in query
 
 
+async def test_another_tenant_is_not_found_under_a_tenant_id_scope(nautobot):
+    """The scope pins the tenant list to one id; another id is outside it, not malformed."""
+    provider = _provider({"inventory_filter": {"tenant": TENANT_ID}})
+    with pytest.raises(InventoryProviderError) as raised:
+        await provider.get_object("nautobot.tenant", DEVICE_ID, context=_ctx())
+    assert raised.value.envelope.code == ProviderErrorCode.NOT_FOUND
+    assert nautobot.requests == []
+
+
+@pytest.mark.parametrize("tenant", [TENANT_ID, TENANT_ID.upper(), "Contract"])
+async def test_the_scoped_tenant_itself_can_be_read(nautobot, tenant):
+    """The same id in another spelling is the same tenant; a name scope still works."""
+    nautobot.routes["/api/tenancy/tenants/"] = {
+        "results": [{"id": TENANT_ID, "name": "Contract", "display": "Contract"}],
+        "next": None,
+    }
+    provider = _provider({"inventory_filter": {"tenant": tenant}})
+    obj = await provider.get_object("nautobot.tenant", TENANT_ID.upper(), context=_ctx())
+    assert obj.external_id == TENANT_ID
+    query = nautobot.query()
+    assert len(query["id"]) == 1
+    if tenant == "Contract":
+        assert query["name"] == ["Contract"]
+
+
 async def test_a_family_without_a_tenant_filter_is_not_read_under_a_tenant(nautobot):
     """Fail closed: reading it would return every tenant's objects."""
     provider = _scoped()
@@ -837,6 +863,43 @@ async def test_an_installed_apps_list_endpoints_become_families(nautobot):
     assert spec.field_schema["properties"]["x_size"] == {"type": ["integer", "null"]}
 
 
+async def test_app_attribute_types_follow_the_schema(nautobot):
+    """OpenAPI 3.1 nullable unions, typed choice values and referenced array items."""
+    document: dict[str, Any] = copy.deepcopy(_APP_SCHEMA)
+    document["openapi"] = "3.1.0"
+    properties: dict[str, Any] = document["components"]["schemas"]["FloorPlan"]["properties"]
+    properties.update(
+        {
+            "y_size": {"type": ["integer", "null"]},
+            "either": {"type": ["string", "integer"]},
+            "notes": {"type": ["array", "null"], "items": {"type": ["string", "null"]}},
+            "axes": {"type": "array", "items": {"$ref": "#/components/schemas/AxisLabelsEnum"}},
+            "priority": {
+                "type": "object",
+                "properties": {"value": {"type": "integer"}, "label": {"type": "string"}},
+            },
+            "enabled": {
+                "type": "object",
+                "properties": {"value": {"type": ["boolean", "null"]}, "label": {}},
+            },
+        }
+    )
+    _app_routes(nautobot)
+    nautobot.routes["/api/swagger.json"] = document
+    discovery = await _provider({"discover_app_models": True}).discover(context=_ctx("discover"))
+    mapping = discovery.mappings[APP_ID]
+    assert "either" not in mapping.field_map
+    assert mapping.field_map["priority"] == "priority.value"
+    [spec] = [spec for spec in discovery.object_types if spec.id == APP_ID]
+    types = {name: spec.field_schema["properties"][name]["type"][0] for name in mapping.field_map}
+    assert types["y_size"] == "integer"
+    assert types["notes"] == "array"
+    assert types["axes"] == "array"
+    assert types["priority"] == "integer"
+    assert types["enabled"] == "boolean"
+    assert types["kind"] == "string"
+
+
 async def test_a_schema_that_cannot_be_read_costs_only_the_app_families(nautobot):
     _app_routes(nautobot)
     nautobot.routes["/api/swagger.json"] = lambda request: httpx.Response(500, text="boom")
@@ -892,7 +955,16 @@ async def test_an_app_family_is_not_read_when_app_models_are_off(nautobot):
 
 
 @pytest.mark.parametrize(
-    "endpoint", ["/api/dcim/devices/", "/api/users/tokens/", "https://evil.example/api/x/", ""]
+    "endpoint",
+    [
+        "/api/dcim/devices/",
+        "/api/users/tokens/",
+        "https://evil.example/api/x/",
+        "",
+        # An app endpoint, but not the one the family id names.
+        "/api/plugins/floor-plan/floor-plan-tiles/",
+        "/api/plugins/other-app/floor-plans/",
+    ],
 )
 async def test_a_stored_mapping_cannot_point_an_app_family_elsewhere(nautobot, endpoint):
     mapping = replace(
