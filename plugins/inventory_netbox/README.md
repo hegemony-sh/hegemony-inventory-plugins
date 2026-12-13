@@ -49,7 +49,7 @@ rendered automatically and `token_ref` gets a secret picker.
 | `discovery_url` | no | connection URL | Canonical NetBox base URL for shared schema discovery when connections use aliases |
 | `page_size` | no | `100` | Records requested per NetBox API page (1–1000) |
 | `delta_grace_seconds` | no | `300` | How far behind the recorded marker a delta read starts (non-negative). See [Reading only what changed](#reading-only-what-changed) |
-| `timeout_seconds` | no | `10` | Per-request timeout |
+| `timeout_seconds` | no | `10` | Longest wait for each step of a request (connecting, each chunk of the answer). One attempt may take at most four times this in all, so an answer that keeps sending a little at a time still ends |
 | `max_response_bytes` | no | `67108864` | Largest response body this provider will read. A timeout bounds how *long* a read may take; this bounds how *much* it may return, which is a different failure — a source answering steadily and forever never goes quiet. A gzip or deflate response is held to it as it inflates, not after. Generous by default because `/api/schema/` really is several megabytes. |
 
 ### Reading only what changed

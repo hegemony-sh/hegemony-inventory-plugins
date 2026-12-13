@@ -13,6 +13,7 @@ here.
 
 from __future__ import annotations
 
+import asyncio
 import gzip
 import importlib
 import json
@@ -72,7 +73,7 @@ def _source(http: ModuleType, *, max_bytes: int = 1 << 20, **settings: Any):
             token_ref="{{ secret('vault://x/token') }}",
             auth_schemes=settings.pop("auth_schemes", ("Token",)),
             verify_tls=True,
-            timeout_seconds=5,
+            timeout_seconds=settings.pop("timeout_seconds", 5),
             max_response_bytes=max_bytes,
             **settings,
         ),
@@ -115,6 +116,90 @@ async def _code(source, handler, path: str = "/api/x/") -> InventoryProviderErro
     with pytest.raises(InventoryProviderError) as raised:
         await _get(source, handler, path)
     return raised.value
+
+
+async def _pause(seconds: float) -> None:
+    """A real wait: ``asyncio.sleep`` is patched to return at once for the backoff."""
+    loop = asyncio.get_running_loop()
+    done = loop.create_future()
+    handle = loop.call_later(seconds, done.set_result, None)
+    try:
+        await done
+    finally:
+        handle.cancel()
+
+
+async def test_an_answer_that_drips_in_fails_at_the_attempt_deadline(http, monkeypatch):
+    # Each chunk arrives well inside the per-wait timeout, so only a total deadline ends
+    # the attempt; every retry drips the same way, and the read fails as a timeout.
+    attempts = {"n": 0}
+
+    async def drip():
+        attempts["n"] += 1
+        while True:
+            await _pause(0.01)
+            yield b" "
+
+    def handler(request):
+        return httpx.Response(200, content=drip())
+
+    monkeypatch.setattr(http, "ATTEMPT_DEADLINE_FACTOR", 4)
+    source, _ = _source(http, timeout_seconds=0.05)
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    error = await _code(source, handler)
+    assert error.envelope.code == ProviderErrorCode.TIMEOUT
+    assert error.envelope.retryable
+    assert attempts["n"] == http.RETRY_ATTEMPTS
+    assert loop.time() - started < 5
+
+
+async def test_an_authorization_fallback_shares_the_attempt_deadline(http):
+    # Each request alone fits the deadline (0.2 s); the refusal and the answer under the
+    # next scheme together do not, so every attempt times out.
+    async def refuse_slowly(request):
+        if request.headers["Authorization"].startswith("Token "):
+            await _pause(0.15)
+            return httpx.Response(401, json={"detail": "no"})
+
+        async def slow():
+            await _pause(0.15)
+            yield b'{"ok": true}'
+
+        return httpx.Response(200, content=slow())
+
+    source, _ = _source(http, timeout_seconds=0.05, auth_schemes=("Token", "Bearer"))
+    error = await _code(source, refuse_slowly)
+    assert error.envelope.code == ProviderErrorCode.TIMEOUT
+
+
+async def test_an_answer_inside_the_deadline_is_read(http):
+    async def slow():
+        await _pause(0.02)
+        yield b'{"ok": '
+        await _pause(0.02)
+        yield b"true}"
+
+    def handler(request):
+        return httpx.Response(200, content=slow())
+
+    source, _ = _source(http, timeout_seconds=0.05)
+    assert await _get(source, handler) == {"ok": True}
+
+
+async def test_a_blank_token_is_not_kept(http):
+    source, calls = _source(http)
+    answers = iter(["   ", TOKEN])
+
+    async def resolve(ref, *, operation):
+        calls["resolve"] += 1
+        return next(answers)
+
+    source._services.resolve_secret_ref = resolve
+    assert await source.token("op") == "   "
+    assert await source.token("op") == TOKEN
+    assert await source.token("op") == TOKEN
+    assert calls["resolve"] == 2
 
 
 async def test_reads_json_with_token_and_extra_headers(http):

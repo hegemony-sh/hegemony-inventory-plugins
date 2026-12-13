@@ -66,7 +66,7 @@ secret picker. The connection fields match the Jira steps in `hegemony-step-plug
 | `public_url` | no | `url` | Browser-accessible site URL used for source links |
 | `page_size` | no | `100` | Objects requested per page (1–1000) |
 | `delta_grace_seconds` | no | `300` | How far before the last marker a delta read starts (0–86400); see [Delta reads](#delta-reads) |
-| `timeout_seconds` | no | `10` | Per-request timeout |
+| `timeout_seconds` | no | `10` | Longest wait for each step of a request (connecting, each chunk of the answer). One attempt may take at most four times this in all, so an answer that keeps sending a little at a time still ends |
 | `max_response_bytes` | no | `67108864` | Largest response body this provider will read |
 
 Minimal config:

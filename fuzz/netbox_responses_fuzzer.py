@@ -119,8 +119,11 @@ async def _no_sleep(_seconds: float) -> None:
 
 
 # The provider makes its own clients and backs off between retries; serve and skip both.
+# Only the backoff is skipped: each attempt's deadline is asyncio's own.
 netbox_http.httpx.AsyncClient = _client
-netbox_http.asyncio = SimpleNamespace(sleep=_no_sleep)
+netbox_http.asyncio = SimpleNamespace(
+    sleep=_no_sleep, timeout_at=asyncio.timeout_at, get_running_loop=asyncio.get_running_loop
+)
 
 
 def _parse(data: bytes) -> tuple[str, str | None, list[tuple[int, bool, bytes]]]:
