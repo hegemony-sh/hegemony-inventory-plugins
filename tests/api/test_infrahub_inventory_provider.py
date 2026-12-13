@@ -1179,11 +1179,21 @@ async def test_a_read_that_loses_the_delta_filter_part_way_fails_rather_than_ski
             infrahub.no_delta_filter = True
 
     infrahub.on_read = upgrade
+    provider = _provider({"page_size": 2})
+    since = "2026-12-13T01:00:00Z"
     with pytest.raises(InventoryProviderError) as raised:
-        await _list(provider=_provider({"page_size": 2}), since="2026-12-13T00:00:00Z")
+        await _list(provider=provider, since=since)
     assert raised.value.envelope.code == ProviderErrorCode.UNAVAILABLE
-    # The next read knows, and reads in full from the start.
+    # The next read knows, and reads in full from the start: an object older than the
+    # marker comes back too.
     infrahub.on_read = None
+    infrahub.objects["InfraDevice"][0]["updated_at"] = "2026-12-12T00:00:00+00:00"
+    infrahub.requests.clear()
+    objects = await _list(provider=provider, since=since)
+    assert {o.external_id for o in objects} == {_id(n) for n in range(1, 7)}
+    reads = infrahub.reads()
+    assert reads[0]["variables"]["offset"] == 0
+    assert all("node_metadata__updated_at__after" not in r["query"] for r in reads)
 
 
 async def test_a_refusal_is_matched_to_the_features_its_own_query_used(infrahub, monkeypatch):
