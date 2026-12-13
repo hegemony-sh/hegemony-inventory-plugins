@@ -28,8 +28,13 @@ from collections.abc import Iterator
 
 import pytest
 
-from hegemony_inventory_sdk import InventoryProviderError, ProviderCallContext, ProviderErrorCode
-from tests.contract.inventory_contract import platform_sync, read_family
+from hegemony_inventory_sdk import (
+    DiscoveryResult,
+    InventoryProviderError,
+    ProviderCallContext,
+    ProviderErrorCode,
+)
+from tests.contract.inventory_contract import family_context, platform_sync, read_family
 from tests.integration import infrahub_seed
 from tests.integration.conftest import infrahub_provider
 
@@ -190,13 +195,21 @@ async def test_a_delta_read_returns_the_edits_not_the_family(bulk):
     assert len(delta) < len(before) // 10, "a delta read returned most of the family"
 
 
-async def _streaming_peak(page_size: int, max_pages: int | None = None) -> tuple[int, int, int]:
-    """Peak traced memory while streaming ``max_pages`` pages (all when ``None``)."""
+async def _streaming_peak(
+    page_size: int, discovery: DiscoveryResult, max_pages: int | None = None
+) -> tuple[int, int, int]:
+    """Peak traced memory while streaming ``max_pages`` pages (all when ``None``).
+
+    The family's stored discovery is passed, as the platform passes it: without it the
+    provider reads the branch's whole schema first, and that one answer outweighs the
+    pages being measured.
+    """
+    provider = _provider(page_size=page_size, max_provider_pages=_budget(page_size))
+    ctx = family_context(provider, f"sync:{FAMILY}", FAMILY, discovery)
     tracemalloc.start()
     try:
         pages = largest_page = 0
-        provider = _provider(page_size=page_size, max_provider_pages=_budget(page_size))
-        async for page in provider.iter_object_pages(FAMILY, context=_ctx(f"sync:{FAMILY}")):
+        async for page in provider.iter_object_pages(FAMILY, context=ctx):
             pages += 1
             largest_page = max(largest_page, len(page))
             del page
@@ -211,14 +224,14 @@ async def _streaming_peak(page_size: int, max_pages: int | None = None) -> tuple
 async def test_streaming_holds_a_page_not_the_family(bulk):
     """Streaming memory stops growing after the first pages; buffering grows with them."""
     page_size = 50
-    two_pages_peak, _, _ = await _streaming_peak(page_size, max_pages=2)
-    streaming_peak, pages, largest_page = await _streaming_peak(page_size)
+    discovery = await _provider().discover(context=_ctx("discover"))
+    two_pages_peak, _, _ = await _streaming_peak(page_size, discovery, max_pages=2)
+    streaming_peak, pages, largest_page = await _streaming_peak(page_size, discovery)
 
+    provider = _provider(page_size=page_size, max_provider_pages=_budget(page_size))
     tracemalloc.start()
     try:
-        everything = await read_family(
-            _provider(page_size=page_size, max_provider_pages=_budget(page_size)), FAMILY
-        )
+        everything = await read_family(provider, FAMILY, discovery=discovery)
         _, buffered_peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
