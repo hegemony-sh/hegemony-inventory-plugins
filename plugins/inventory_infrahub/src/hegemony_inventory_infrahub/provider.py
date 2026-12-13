@@ -248,14 +248,11 @@ def _named_kinds(config: InfrahubProviderConfig) -> set[str]:
 def _shape(schema: Mapping[str, Any]) -> _Shape:
     """A node kind's attributes and relationships as the provider reads them.
 
-    Every name keeps a key of its own: see :func:`attribute_key`. Should two names
-    still share a key, the first keeps it and the second is left out, so a binding to
-    one never reads the other's value.
+    Every name keeps a key of its own: see :func:`attribute_key`.
     """
     attributes: list[tuple[str, str, str, str]] = []
     relationships: list[tuple[str, str, str, str, bool]] = []
     seen: set[str] = set()
-    keys: set[str] = set()
     raw_attributes = schema.get("attributes")
     for item in raw_attributes if isinstance(raw_attributes, list) else []:
         if not isinstance(item, Mapping):
@@ -263,11 +260,10 @@ def _shape(schema: Mapping[str, Any]) -> _Shape:
         name, kind = item.get("name"), item.get("kind")
         if not isinstance(name, str) or not name or not isinstance(kind, str):
             continue
-        key = attribute_key(name)
-        if kind in _SECRET_ATTRIBUTES or name in seen or key in keys:
+        if kind in _SECRET_ATTRIBUTES or name in seen:
             continue
         seen.add(name)
-        keys.add(key)
+        key = attribute_key(name)
         if kind in _INTEGER_ATTRIBUTES:
             typed = "integer"
         elif kind in _BOOLEAN_ATTRIBUTES:
@@ -292,11 +288,10 @@ def _shape(schema: Mapping[str, Any]) -> _Shape:
         # A many side of anything but an Attribute relationship is the far side of
         # another kind's relationship (a site's devices, a device's interfaces), and
         # can hold thousands; that kind's own edge says it already.
-        key = attribute_key(name)
-        if (many and kind != "Attribute") or name in seen or key in keys:
+        if (many and kind != "Attribute") or name in seen:
             continue
         seen.add(name)
-        keys.add(key)
+        key = attribute_key(name)
         relationships.append((name, key, _label(item, name), peer, many))
     return _Shape(
         tuple(_Attribute(*attribute) for attribute in attributes),

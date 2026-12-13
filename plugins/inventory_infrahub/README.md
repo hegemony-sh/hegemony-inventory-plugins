@@ -110,8 +110,9 @@ and branches. Each object also carries `object_id`, `kind`, `display_label`, `hf
 An attribute is stored under its own name. A name that would shadow one of the keys
 above gets an `attr__` prefix (`attr__kind`). A name that is not a plain key, such as
 one that starts with a digit or an underscore or holds two underscores in a row, gets
-the prefix, its slug and a 128-bit hash of the name (`attr__9lives__` and 32 hex
-digits), so no two names share a key.
+an `attrx__` prefix and the name with each `_` written as `_u` (`attrx__9lives`,
+`attrx__a_u_ub` for `a__b`). The key reads back to exactly one name, so no two names
+share a key.
 
 An edge names the family of the peer's own kind (its `__typename`), so a relationship
 to a generic, like `IpamIPAddress.interface` to `InfraInterface`, makes an edge into

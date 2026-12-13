@@ -17,6 +17,7 @@ import logging
 import re
 import sys
 from datetime import datetime
+from itertools import product
 from typing import Any
 
 import httpx
@@ -474,8 +475,8 @@ def test_names_become_keys():
     assert slug("IP Address") == "ip_address"
     assert attribute_key("serial_number") == "serial_number"
     assert attribute_key("kind") == "attr__kind"
-    assert attribute_key("9lives").startswith("attr__9lives__")
-    assert attribute_key("---").startswith("attr__x__")
+    assert attribute_key("9lives") == "attrx__9lives"
+    assert attribute_key("---") == "attrx___x00002d_x00002d_x00002d"
 
 
 def test_no_two_names_share_a_key():
@@ -487,31 +488,30 @@ def test_no_two_names_share_a_key():
     keys = [attribute_key(name) for name in names]
     assert len(set(keys)) == len(names)
     assert attribute_key(long_a) == long_a
-    assert all(len(key) <= 100 for key in keys)
 
 
-def test_hashed_keys_carry_128_bits_of_the_name():
-    # 8 hex digits let ("a" * 45) + "__016374" and ("a" * 45) + "__084291" share a key.
+def test_keys_read_back_to_one_name():
+    # A hash let ("a" * 45) + "__016374" and ("a" * 45) + "__084291" share a key.
     first, second = "a" * 45 + "__016374", "a" * 45 + "__084291"
     assert attribute_key(first) != attribute_key(second)
-    assert len(attribute_key(first).rpartition("__")[2]) == 32
+    assert attribute_key("a__b") == "attrx__a_u_ub"
+    alphabet = "ab_9-"
+    names = {"".join(chars) for size in range(1, 6) for chars in product(alphabet, repeat=size)}
+    names |= {"kind", "attr__kind", "attrx__kind", "Ünïcode", "a b"}
+    keys = {attribute_key(name) for name in names}
+    assert len(keys) == len(names)
 
 
-def test_a_second_name_with_a_taken_key_is_left_out(monkeypatch):
-    monkeypatch.setattr(provider_module, "attribute_key", lambda name: "shared")
-    shape = _shape(
-        {
-            "attributes": [
-                {"name": "first", "kind": "Text"},
-                {"name": "second", "kind": "Text"},
-            ],
-            "relationships": [
-                {"name": "third", "peer": "InfraDevice", "cardinality": "one"},
-            ],
-        }
-    )
-    assert [attribute.name for attribute in shape.attributes] == ["first"]
-    assert shape.relationships == ()
+def test_a_binding_never_reads_a_key_another_name_holds():
+    # Every name a schema can hold keeps a key of its own, so a binding to one name
+    # reads that name's key and no other.
+    names = ["a__b", "a_u_b", "a_ub", "_a", "a_", "9a", "attrx__a_u_ub"]
+    shape = _shape({"attributes": [{"name": name, "kind": "Text"} for name in names]})
+    keys = {attribute.name: attribute.key for attribute in shape.attributes}
+    assert [attribute.name for attribute in shape.attributes] == names
+    assert len(set(keys.values())) == len(names)
+    for name in names:
+        assert keys[name] == attribute_key(name)
 
 
 def test_a_kind_keeps_every_attribute_and_relationship_whose_names_collide():

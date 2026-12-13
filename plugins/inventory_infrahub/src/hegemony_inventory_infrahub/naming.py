@@ -18,7 +18,6 @@ family carries (see :data:`RESERVED_KEYS`).
 
 from __future__ import annotations
 
-import hashlib
 import re
 
 __all__ = [
@@ -43,9 +42,8 @@ RESERVED_KEYS = frozenset(
 )
 #: A family id is at most 100 characters; each part is kept well inside that.
 _MAX_SLUG = 45
-#: Hex digits of a name's SHA-256 a hashed key carries: 128 bits, so no two names a
-#: schema can hold share one by chance, and the key stays within 100 characters.
-_DIGEST = 32
+#: Characters :func:`_escape` keeps as they are.
+_KEEP = frozenset("abcdefghijklmnopqrstuvwxyz0123456789")
 
 
 def slug(name: str) -> str:
@@ -71,20 +69,31 @@ def family_id(kind: str) -> str | None:
     return f"infrahub.{namespace}.{name}"
 
 
+def _escape(name: str) -> str:
+    """``name`` in letters, digits and single underscores, reversibly.
+
+    ``_`` becomes ``_u`` and any other character outside ``a-z0-9`` becomes ``_x`` and
+    its code point in six hex digits, so every ``_`` in the result starts a two- or
+    eight-character escape and the result reads back to exactly one name.
+    """
+    return "".join(
+        char if char in _KEEP else "_u" if char == "_" else f"_x{ord(char):06x}" for char in name
+    )
+
+
 def attribute_key(name: str) -> str:
     """The key an attribute or relationship is stored under.
 
     The name itself when it is a plain key: a letter, then letters and digits in runs
     joined by single underscores. A plain name that would shadow a descriptor key gets
-    an ``attr__`` prefix. Any other name (``_x``, ``a__b``, ``9lives``) gets the prefix,
-    its slug and a 128-bit hash of the name: ``attr__9lives__1a2b…`` (32 hex digits).
+    an ``attr__`` prefix: ``attr__kind``. Any other name gets an ``attrx__`` prefix and
+    the name escaped (see :func:`_escape`): ``9lives`` is ``attrx__9lives``, ``a__b`` is
+    ``attrx__a_u_ub``.
 
     The key depends on the name alone, so discovery and the bindings always agree, and
-    no two names share one: a plain key has no double underscore, a prefixed plain name
-    has one, and a hashed key has two. Two hashed keys could share one only through a
-    128-bit hash collision; the provider leaves the second name out should that happen.
+    no two names share one: a plain key has no double underscore, the other two kinds
+    start with different prefixes, and the escape reads back to the name.
     """
     if _PLAIN.match(name):
         return f"attr__{name}" if name in RESERVED_KEYS else name
-    digest = hashlib.sha256(name.encode()).hexdigest()[:_DIGEST]
-    return f"attr__{slug(name) or 'x'}__{digest}"
+    return f"attrx__{_escape(name)}"
