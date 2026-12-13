@@ -475,6 +475,20 @@ the password and delete it right after, or keep project tokens and run the
 upload once per project with only that project's files. A hand upload
 carries no PEP 740 attestations.
 
+After the upload, the release workflow's `pypi-verify` job checks what PyPI
+serves, with `pypi-verify.yml` from hegemony-github-workflows: every wheel and
+sdist in the Release's `SHA256SUMS` must be on PyPI under its project and
+version with the same sha256, or the job fails. A file without PEP 740
+provenance is a warning. After a hand upload, run the same check from a
+checkout of
+[hegemony-github-workflows](https://github.com/hegemony-sh/hegemony-github-workflows):
+
+```bash
+gh release download vX.Y.Z --repo hegemony-sh/hegemony-inventory-plugins \
+  --pattern SHA256SUMS --dir /tmp/vX.Y.Z
+python3 pypi-check/verify_pypi_release.py /tmp/vX.Y.Z/SHA256SUMS
+```
+
 The shared workflow is pinned by commit in `.github/workflows/release.yml`;
 a change merged to it reaches this repository through a pull request that
 bumps that SHA.
