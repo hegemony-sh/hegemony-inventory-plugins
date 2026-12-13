@@ -144,6 +144,8 @@ class MockGlpi:
         self.kill_status = 200
         #: GLPI's ``glpi_currenttime`` and the HTTP ``Date`` of the same answer.
         self.clock: tuple[str, str] = ("2026-12-12 14:00:00", "Sat, 12 Dec 2026 13:00:00 GMT")
+        #: An answer getFullSession gives in place of the session, as (status, body).
+        self.clock_refusal: tuple[int, Any] | None = None
         #: What ``changeActiveEntities`` answers, and the bodies it was sent.
         self.entity_answer: Any = True
         self.entity_requests: list[Any] = []
@@ -177,6 +179,8 @@ class MockGlpi:
                 return httpx.Response(self.kill_status, json=["ERROR", "cannot close"])
             return httpx.Response(200, json=True)
         if path == f"{API}/getFullSession":
+            if self.clock_refusal is not None:
+                return httpx.Response(self.clock_refusal[0], json=self.clock_refusal[1])
             current, date = self.clock
             return httpx.Response(
                 200, json={"session": {"glpi_currenttime": current}}, headers={"Date": date}
@@ -478,6 +482,36 @@ async def test_pages_follow_content_range_until_it_is_used_up(glpi):
     # Every page after the first starts on the last row already read.
     assert [q.url.params["range"] for q in glpi.data_requests()] == ["0-1", "1-3", "3-5"]
     assert (glpi.opened, glpi.closed) == (1, 1)
+
+
+async def test_a_short_page_is_not_the_end_while_content_range_counts_more(glpi):
+    """GLPI may cap a page below what was asked; the count, not the length, decides."""
+    rows = [{"id": n, "name": f"loc-{n}", "locations_id": 0} for n in range(1, 8)]
+    serve = _rows(rows)
+
+    def capped(request: httpx.Request) -> httpx.Response:
+        start, _, end = request.url.params["range"].partition("-")
+        end = str(min(int(end), int(start) + 2))  # three rows a page at most
+        request.url = request.url.copy_merge_params({"range": f"{start}-{end}"})
+        return serve(request)
+
+    glpi.routes[f"{API}/Location"] = capped
+    objects = await _provider({"page_size": 5}).list_objects("glpi.location", context=_ctx())
+    assert [o.external_id for o in objects] == [str(n) for n in range(1, 8)]
+
+
+async def test_a_page_that_cannot_move_on_is_refused(glpi):
+    """Only the boundary row comes back while GLPI counts more: no endless re-asking."""
+    answers = iter([([{"id": 1}, {"id": 2}], "0-1/5"), ([{"id": 2}], "1-1/5")])
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        rows, content_range = next(answers)
+        return httpx.Response(206, json=rows, headers={"Content-Range": content_range})
+
+    glpi.routes[f"{API}/Location"] = answer
+    with pytest.raises(InventoryProviderError) as raised:
+        await _provider({"page_size": 2}).list_objects("glpi.location", context=_ctx())
+    assert raised.value.envelope.code == ProviderErrorCode.PAGINATION_FAILED
 
 
 async def test_an_empty_family_is_one_request(glpi):
@@ -1047,6 +1081,28 @@ async def test_without_glpis_clock_there_are_no_markers_and_no_delta(glpi):
     )
     assert [o.source_version for o in objects] == [{}]
     assert "searchText[date_mod]" not in glpi.query(0)
+
+
+@pytest.mark.parametrize(
+    "refusal", [(404, ["ERROR_NOT_FOUND", "no"]), (500, ["ERROR", "boom"]), (200, "not json")]
+)
+async def test_a_clock_that_cannot_be_read_costs_only_the_markers(glpi, refusal):
+    glpi.clock_refusal = refusal
+    glpi.routes[f"{API}/NetworkEquipment"] = _rows([_device(1)])
+    objects = await _provider().list_objects(
+        "glpi.network_equipment", context=_ctx(since="2026-12-12T10:00:00Z")
+    )
+    assert [o.external_id for o in objects] == ["1"]
+    assert [o.source_version for o in objects] == [{}]
+    assert "searchText[date_mod]" not in glpi.query(0)
+
+
+async def test_a_refused_credential_on_the_clock_still_fails_the_read(glpi):
+    glpi.clock_refusal = (401, ["ERROR_SESSION_TOKEN_INVALID", "no session"])
+    glpi.routes[f"{API}/NetworkEquipment"] = _rows([_device(1)])
+    with pytest.raises(InventoryProviderError) as raised:
+        await _provider().list_objects("glpi.network_equipment", context=_ctx())
+    assert raised.value.envelope.code == ProviderErrorCode.AUTH_FAILED
 
 
 async def test_a_family_glpi_does_not_date_is_read_whole_without_the_clock(glpi):

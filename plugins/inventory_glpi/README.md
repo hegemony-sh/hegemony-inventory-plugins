@@ -231,8 +231,11 @@ write reads the family in full. If GLPI's clock cannot be read, rows carry no ma
 and every read is full.
 
 A delta read re-reads a little before the boundary on purpose. It cannot see a
-deletion, or an edit to a port or an address that leaves the device carrying it alone;
-the platform's scheduled full reconciliation covers both. `glpi.ip_address` and
+deletion, or an edit to a port or an address that leaves the device carrying it alone.
+Nor can it see an item added with a `date_mod` of the caller's own outside the window,
+such as an import that keeps an old date or one far in the future: GLPI stamps the
+given date, so no prefix matches it. Every later edit stamps GLPI's own time, which a
+delta read sees. The platform's scheduled full reconciliation covers all three. `glpi.ip_address` and
 `glpi.rack_item` have no `date_mod` in GLPI and are always read in full. If GLPI's time
 zone is changed on an instance whose dates were never migrated to timestamps
 (`php bin/console migration:timestamps`), run one full sync afterwards.

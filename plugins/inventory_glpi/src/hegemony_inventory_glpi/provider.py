@@ -381,8 +381,18 @@ class GlpiInventoryProvider(InventoryProvider):
             )
 
     async def _clock(self, session: _Session, operation: str) -> GlpiClock | None:
-        """GLPI's own clock, from its session and the same response's ``Date``."""
-        response = await session.get(f"{_API}/getFullSession", operation)
+        """GLPI's own clock, from its session and the same response's ``Date``.
+
+        ``None`` when it cannot be read, a refused or failed request included: the
+        family is then read in full and without markers, which is always correct. Only
+        a refused credential stands, since every later request would be refused too.
+        """
+        try:
+            response = await session.get(f"{_API}/getFullSession", operation)
+        except InventoryProviderError as exc:
+            if exc.envelope.code == ProviderErrorCode.AUTH_FAILED:
+                raise
+            return None
         data = response.data.get("session") if isinstance(response.data, dict) else None
         current = data.get("glpi_currenttime") if isinstance(data, dict) else None
         return GlpiClock.read(current, response.headers.get("date"))
@@ -559,12 +569,16 @@ class GlpiInventoryProvider(InventoryProvider):
                     fresh.append(row)
             if fresh:
                 yield [self._prepare(family, row) for row in fresh]
-            # A short page is the end of the rows, as GLPI saw them for this request.
-            if len(rows) < asked:
+            if not rows:
                 return
             last = max(ids[-1], last if last is not None else ids[-1])
+            # The count decides: GLPI may send fewer rows than asked (its own cap on a
+            # page) while more remain, and a short page then is not the end. Only
+            # without a count does a short page mean the end.
             total = _total(response.headers.get("content-range"))
             if total is None:
+                if len(rows) < asked:
+                    return
                 raise self._http.error(
                     ProviderErrorCode.PAGINATION_FAILED,
                     "GLPI did not say how many rows there are (no Content-Range)",
@@ -573,6 +587,15 @@ class GlpiInventoryProvider(InventoryProvider):
                 )
             if anchor + len(rows) >= total:
                 return
+            if len(rows) == 1 and anchor:
+                # Only the boundary row came back, yet GLPI counts more: the next page
+                # would start in the same place.
+                raise self._http.error(
+                    ProviderErrorCode.PAGINATION_FAILED,
+                    "GLPI counts more rows than it sends",
+                    operation,
+                    safe_details={"page": read.pages},
+                )
             # The next page starts on this page's last row.
             anchor += len(rows) - 1
 
