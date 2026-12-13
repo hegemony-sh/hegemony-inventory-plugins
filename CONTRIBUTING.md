@@ -237,6 +237,39 @@ running afterwards for a look, run the script itself with `--keep`. The script's
 `--port` (`GLPI_IT_PORT`) publishes GLPI on a fixed loopback port instead of one Docker
 picks, for running beside other containers.
 
+### Infrahub integration tests
+
+[`tests/integration/test_infrahub_contract.py`](tests/integration/test_infrahub_contract.py)
+runs the Infrahub provider through the same shared contract against a real Infrahub,
+over a small schema and inventory loaded through its API by
+[`tests/integration/infrahub_seed.py`](tests/integration/infrahub_seed.py), and also
+reads a branch. [`tests/integration/test_infrahub_large.py`](tests/integration/test_infrahub_large.py)
+checks paging, the page limit, delta reads, deletions during a read and memory over
+2,000 devices created in bulk (`INFRAHUB_LARGE_DEVICES` changes the number; at least
+400). A plain `uv run pytest` skips them.
+The [Integration (Infrahub) workflow](.github/workflows/integration-infrahub.yml) runs
+them against the newest patch of Infrahub 1.11 and 1.12, with 500 devices on a pull
+request.
+
+[`scripts/run_infrahub_integration.py`](scripts/run_infrahub_integration.py) does the
+work in CI and locally. It needs Docker with the compose plugin: it starts Infrahub
+with Neo4j, RabbitMQ, Redis and its task manager from
+[`tests/integration/infrahub-compose.yml`](tests/integration/infrahub-compose.yml)
+(derived from Infrahub's own compose file, Apache-2.0), with a fresh admin token,
+runs the tests and removes the project with its volumes.
+
+```bash
+task test:integration:infrahub INFRAHUB_IMAGE=registry.opsmill.io/opsmill/infrahub:1.12.5
+```
+
+Infrahub takes a minute or two to start. `RABBITMQ_IMAGE`, `REDIS_IMAGE`,
+`NEO4J_IMAGE` and `POSTGRES_IMAGE` pull the other services from another registry
+(Docker Hub's names are the default), and `INFRAHUB_IMAGE` can name a mirror of
+Infrahub's. To leave the stack running afterwards for a look, run the script itself
+with `--keep`. Its `--project-prefix` (`INFRAHUB_IT_PROJECT_PREFIX`) names the compose
+project and `--port` (`INFRAHUB_IT_PORT`) publishes Infrahub on a fixed loopback port
+instead of a free one it picks.
+
 ### Jira Assets integration tests
 
 [`tests/integration/test_jira_contract.py`](tests/integration/test_jira_contract.py)
