@@ -340,12 +340,15 @@ class TestGlpiProviderContract(InventoryProviderContract):
         other is new. A delta read from the newest marker returns the new one and not
         the old one, until the old one is edited.
         """
-        with glpi_seed.client() as api:
-            old = glpi_seed.create(
-                api, "Manufacturer", {"name": "Old vendor", "date_mod": "2025-01-01 00:00:00"}
-            )
-            new = glpi_seed.create(api, "Manufacturer", {"name": "New vendor"})
+        made: list[str] = []
         try:
+            with glpi_seed.client() as api:
+                old = glpi_seed.create(
+                    api, "Manufacturer", {"name": "Old vendor", "date_mod": "2025-01-01 00:00:00"}
+                )
+                made.append(old)
+                new = glpi_seed.create(api, "Manufacturer", {"name": "New vendor"})
+                made.append(new)
             provider = glpi_provider(PROVIDER_ID)
             before = await read_family(provider, "glpi.manufacturer")
             markers = {o.external_id: o.source_version.get("marker") for o in before}
@@ -365,4 +368,4 @@ class TestGlpiProviderContract(InventoryProviderContract):
             assert {new, old} <= {o.external_id for o in delta}
         finally:
             with glpi_seed.client() as api:
-                glpi_seed.purge(api, "Manufacturer", [old, new])
+                glpi_seed.purge(api, "Manufacturer", made)

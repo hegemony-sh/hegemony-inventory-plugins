@@ -55,6 +55,15 @@ SYNC_BUDGET_SECONDS = float(os.environ.get("GLPI_LARGE_BUDGET_SECONDS", "300"))
 OLD = "2025-01-01 00:00:00"
 
 
+def _budget(page_size: int) -> int:
+    """A page budget for reading the whole family, whatever ``GLPI_LARGE_DEVICES`` is.
+
+    The default of 100 pages stops a read of more than 5,000 devices at 50 a page. The
+    slack covers the seeded rows and the pages a read steps back.
+    """
+    return DEVICES // page_size + 10
+
+
 def _address(index: int) -> str:
     # 10.100.0.0/16 holds 65,534 hosts; index 0 maps to 10.100.0.1.
     return f"10.100.{(index + 1) // 256}.{(index + 1) % 256}"
@@ -168,7 +177,9 @@ def _ctx(operation: str, **extra) -> ProviderCallContext:
 
 @pytest.mark.parametrize("page_size", [100, 1000])
 async def test_every_device_is_read_once(bulk, page_size):
-    provider = glpi_provider(PROVIDER_ID, page_size=page_size)
+    provider = glpi_provider(
+        PROVIDER_ID, page_size=page_size, max_provider_pages=_budget(page_size)
+    )
     started = time.monotonic()
     devices = await read_family(provider, FAMILY)
     elapsed = time.monotonic() - started
@@ -246,7 +257,9 @@ async def _streaming_peak(page_size: int, max_pages: int | None = None) -> tuple
     tracemalloc.start()
     try:
         pages = largest_page = 0
-        provider = glpi_provider(PROVIDER_ID, page_size=page_size)
+        provider = glpi_provider(
+            PROVIDER_ID, page_size=page_size, max_provider_pages=_budget(page_size)
+        )
         async for page in provider.iter_object_pages(FAMILY, context=_ctx(f"sync:{FAMILY}")):
             pages += 1
             largest_page = max(largest_page, len(page))
@@ -267,7 +280,10 @@ async def test_streaming_holds_a_page_not_the_family(bulk):
 
     tracemalloc.start()
     try:
-        everything = await read_family(glpi_provider(PROVIDER_ID, page_size=page_size), FAMILY)
+        everything = await read_family(
+            glpi_provider(PROVIDER_ID, page_size=page_size, max_provider_pages=_budget(page_size)),
+            FAMILY,
+        )
         _, buffered_peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
