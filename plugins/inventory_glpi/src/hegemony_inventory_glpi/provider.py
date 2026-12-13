@@ -198,9 +198,16 @@ class _Session:
 
 @dataclass(slots=True)
 class _Read:
-    """What one read has done so far, across every request it makes."""
+    """What one read has done so far, across every request it makes.
+
+    Within one search the ids rise, so a row at or below the last id read is a repeat
+    and needs no memory of its own. Only a read of several searches (a delta read, one
+    per ``date_mod`` prefix) keeps the ids it has read: an item edited mid-read can
+    move to a later prefix. A full read thus holds a page, not the family.
+    """
 
     pages: int = 0
+    remember: bool = False
     seen: set[int] = field(default_factory=set)
 
 
@@ -562,11 +569,17 @@ class GlpiInventoryProvider(InventoryProvider):
                 continue
             back = 1
             fresh = []
+            kept: set[int] = set()
             for row, ident in zip(rows, ids, strict=True):
-                # Kept once, whether it repeats on this page or an earlier one.
-                if (last is None or ident > last) and ident not in read.seen:
-                    read.seen.add(ident)
+                # Kept once: a repeat on an earlier page is at or below the last id
+                # read, one on this page is in ``kept``, one from an earlier search in
+                # ``read.seen``.
+                repeat = ident in kept or ident in read.seen
+                if (last is None or ident > last) and not repeat:
+                    kept.add(ident)
                     fresh.append(row)
+            if read.remember:
+                read.seen |= kept
             if fresh:
                 yield [self._prepare(family, row) for row in fresh]
             if not rows:
@@ -648,7 +661,7 @@ class GlpiInventoryProvider(InventoryProvider):
             prefixes = clock.prefixes_since(context.since, self.config.delta_grace_seconds)
             if prefixes is not None:
                 searches = [{**search, "date_mod": f"^{prefix}"} for prefix in prefixes]
-        read = _Read()
+        read = _Read(remember=len(searches) > 1)
         for each in searches:
             pages = self._pages(session, family, each, operation, size=size, read=read)
             async with aclosing(pages):
