@@ -93,7 +93,7 @@ from hegemony_inventory_sdk import (
 from ._http import HttpResponse, HttpSettings, HttpSource
 from .bindings import check_names, plan_bindings
 from .config import FAMILY_ID, InfrahubProviderConfig
-from .naming import family_id, field_keys, split_kind
+from .naming import attribute_key, family_id, split_kind
 
 logger = logging.getLogger(__name__)
 
@@ -248,8 +248,7 @@ def _named_kinds(config: InfrahubProviderConfig) -> set[str]:
 def _shape(schema: Mapping[str, Any]) -> _Shape:
     """A node kind's attributes and relationships as the provider reads them.
 
-    Two names that make the same key (``kind`` and ``attr_kind``) both stay: see
-    :func:`field_keys`.
+    Every name keeps a key of its own: see :func:`attribute_key`.
     """
     attributes: list[tuple[str, str, str]] = []
     relationships: list[tuple[str, str, str, bool]] = []
@@ -292,11 +291,12 @@ def _shape(schema: Mapping[str, Any]) -> _Shape:
             continue
         seen.add(name)
         relationships.append((name, _label(item, name), peer, many))
-    keys = field_keys(seen)
     return _Shape(
-        tuple(_Attribute(name, keys[name], label, typed) for name, label, typed in attributes),
         tuple(
-            _Relationship(name, keys[name], label, peer, many)
+            _Attribute(name, attribute_key(name), label, typed) for name, label, typed in attributes
+        ),
+        tuple(
+            _Relationship(name, attribute_key(name), label, peer, many)
             for name, label, peer, many in relationships
         ),
     )
@@ -336,9 +336,9 @@ def _value(attribute: _Attribute, holder: Any) -> Any:
     return value if isinstance(value, str) else _text(value)
 
 
-def _record(edge: Mapping[str, Any], shape: _Shape) -> dict[str, Any] | None:
+def _record(edge: Any, shape: _Shape) -> dict[str, Any] | None:
     """One edge of a page as the mapping reads it; ``None`` without a usable id."""
-    node = edge.get("node")
+    node = edge.get("node") if isinstance(edge, Mapping) else None
     if not isinstance(node, Mapping):
         return None
     ident = _uuid(node.get("id"))
@@ -632,31 +632,39 @@ class InfrahubInventoryProvider(InventoryProvider):
         build: Callable[[_Features], tuple[str, dict[str, Any]]],
         operation: str,
         page: int,
-    ) -> tuple[Mapping[str, Any], HttpResponse]:
-        """One GraphQL read of ``kind``: its connection and the response.
+    ) -> tuple[Mapping[str, Any], HttpResponse, _Features]:
+        """One GraphQL read of ``kind``: its connection, the response, and the features
+        the answered query was written for.
 
         ``build(features)`` writes the query and its variables for what this Infrahub
         answers to. When it refuses the delta filter or the metadata, that is turned off
         and the query is asked again: a full read, with a warning, rather than no read.
+        A refusal is matched against the features its own query used, not the shared
+        ones, which a read running alongside may have turned off in the meantime.
         """
         while True:
             features = self._features
-            text, variables = build(features)
+            used = replace(features)
+            text, variables = build(used)
             response = await reader.graphql(text, variables, operation)
             error = _graphql_errors(response.data)
             if error is None:
                 break
-            if features.delta_filter and error.mentions(_DELTA_FILTER):
-                logger.warning("Infrahub does not filter by update time; reading %s in full", kind)
-                features.delta_filter = False
+            if used.delta_filter and error.mentions(_DELTA_FILTER):
+                if features.delta_filter:
+                    logger.warning(
+                        "Infrahub does not filter by update time; reading %s in full", kind
+                    )
+                    features.delta_filter = False
                 continue
-            if features.metadata and error.mentions(_METADATA):
-                logger.warning(
-                    "Infrahub does not report node metadata; %s carries no delta markers",
-                    kind,
-                )
-                features.metadata = False
-                features.delta_filter = False
+            if used.metadata and error.mentions(_METADATA):
+                if features.metadata:
+                    logger.warning(
+                        "Infrahub does not report node metadata; %s carries no delta markers",
+                        kind,
+                    )
+                    features.metadata = False
+                    features.delta_filter = False
                 continue
             raise self._refused(error, operation, page=page)
         data = response.data.get("data") if isinstance(response.data, Mapping) else None
@@ -668,7 +676,7 @@ class InfrahubInventoryProvider(InventoryProvider):
                 operation,
                 safe_details={"page": page},
             )
-        return connection, response
+        return connection, response, used
 
     async def _kind_shape(self, reader: _Reader, kind: str, operation: str) -> _Shape:
         """The kind's current attributes and relationships, from the branch's schema."""
@@ -718,7 +726,12 @@ class InfrahubInventoryProvider(InventoryProvider):
         return _Family(
             mapping=mapping,
             kind=kind,
-            peers={str(k): str(v) for k, v in peers.items() if isinstance(v, str)},
+            # A peer kind taken out of scope since discovery gets no edge; its label stays.
+            peers={
+                str(k): str(v)
+                for k, v in peers.items()
+                if isinstance(v, str) and self._in_scope(str(k))
+            },
         )
 
     async def _resolve(
@@ -837,6 +850,8 @@ class InfrahubInventoryProvider(InventoryProvider):
         anchor = 0
         last: str | None = None
         back = 1
+        #: Whether this read's pages use the delta filter; set by its first answer.
+        filtering: bool | None = None
         while True:
             read.pages += 1
             if read.pages > page_limit:
@@ -851,9 +866,22 @@ class InfrahubInventoryProvider(InventoryProvider):
                 family, shape, filters, limit=asked, offset=anchor, start=start
             )
             sent = monotonic()
-            connection, response = await self._query(
+            connection, response, used = await self._query(
                 reader, family.kind, build, operation, read.pages
             )
+            filtered = start is not None and used.delta_filter
+            if filtering is None:
+                filtering = filtered
+            elif filtering and not filtered:
+                # Offsets and ``last`` come from the filtered list; carried over to the
+                # full one they would skip every object the filter left out before here.
+                raise self._http.error(
+                    ProviderErrorCode.UNAVAILABLE,
+                    "Infrahub stopped filtering by update time during the read; "
+                    "the next read reads in full",
+                    operation,
+                    safe_details={"page": read.pages},
+                )
             if read.pages == 1 and self._features.metadata:
                 read.started = _started(response.headers, monotonic() - sent)
             records = [_record(edge, shape) for edge in connection["edges"]]
@@ -890,6 +918,14 @@ class InfrahubInventoryProvider(InventoryProvider):
             if fresh:
                 yield fresh
             if not rows:
+                total = connection.get("count")
+                if last is None and type(total) is int and total > 0:
+                    raise self._http.error(
+                        ProviderErrorCode.PAGINATION_FAILED,
+                        "Infrahub counts objects but sends none",
+                        operation,
+                        safe_details={"page": read.pages},
+                    )
                 return
             first = last is None
             last = max(ids[-1], last if last is not None else ids[-1])
@@ -997,7 +1033,7 @@ class InfrahubInventoryProvider(InventoryProvider):
                 )
                 return query, {"ids": [ident]}
 
-            connection, _ = await self._query(reader, family.kind, build, context.operation, 1)
+            connection, _, _ = await self._query(reader, family.kind, build, context.operation, 1)
             records = [_record(edge, shape) for edge in connection["edges"]]
             match = next((r for r in records if r is not None and r["id"] == ident), None)
             if match is None:

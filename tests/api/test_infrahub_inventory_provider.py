@@ -34,7 +34,6 @@ from hegemony_inventory_infrahub.config import InfrahubProviderConfig
 from hegemony_inventory_infrahub.naming import (
     attribute_key,
     family_id,
-    field_keys,
     slug,
     split_kind,
 )
@@ -474,22 +473,21 @@ def test_names_become_keys():
     assert split_kind("LocationSite") == ("Location", "Site")
     assert slug("IP Address") == "ip_address"
     assert attribute_key("serial_number") == "serial_number"
-    assert attribute_key("kind") == "attr_kind"
-    assert attribute_key("9lives") == "attr_9lives"
-    assert attribute_key("---") == "attr_"
+    assert attribute_key("kind") == "attr__kind"
+    assert attribute_key("9lives").startswith("attr__9lives__")
+    assert attribute_key("---").startswith("attr__x__")
 
 
-def test_names_that_make_one_key_each_keep_a_key_of_their_own():
-    long_a, long_b = "x" * 45 + "_alpha", "x" * 45 + "_beta"
-    names = ["kind", "attr_kind", long_a, long_b, "serial"]
-    keys = field_keys(names)
-    assert keys["attr_kind"] == "attr_kind"
-    assert keys["kind"].startswith("attr_kind_")
-    assert keys["serial"] == "serial"
-    assert len(set(keys.values())) == len(names)
-    assert all(len(key) <= 45 for key in (keys[long_a], keys[long_b]))
-    # The schema's order does not decide which name keeps the plain key.
-    assert field_keys(reversed(names)) == keys
+def test_no_two_names_share_a_key():
+    long_a, long_b = "x" * 60 + "_one", "x" * 60 + "_two"
+    names = [
+        "kind", "attr_kind", "attr__kind", "_kind", "kind_", "k__ind", "9lives",
+        long_a, long_b, "serial", "a" * 64, "a" * 65,
+    ]  # fmt: skip
+    keys = [attribute_key(name) for name in names]
+    assert len(set(keys)) == len(names)
+    assert attribute_key(long_a) == long_a
+    assert all(len(key) <= 100 for key in keys)
 
 
 def test_a_kind_keeps_every_attribute_and_relationship_whose_names_collide():
@@ -501,15 +499,28 @@ def test_a_kind_keeps_every_attribute_and_relationship_whose_names_collide():
                 {"name": "kind", "kind": "Text"},
             ],
             "relationships": [
+                {"name": "attr__kind", "peer": "InfraDevice", "cardinality": "one"},
                 {"name": "attr_kind", "peer": "InfraDevice", "cardinality": "one"},
-                {"name": "Kind", "peer": "InfraDevice", "cardinality": "one"},
             ],
         }
     )
     assert [attribute.name for attribute in shape.attributes] == ["kind", "attr_kind"]
-    assert [relationship.name for relationship in shape.relationships] == ["Kind"]
+    assert [relationship.name for relationship in shape.relationships] == ["attr__kind"]
     keys = [item.key for item in (*shape.attributes, *shape.relationships)]
     assert len(set(keys)) == 3
+
+
+def test_a_binding_reads_the_key_discovery_gave_the_attribute_it_names():
+    first, second = "x" * 60 + "_one", "x" * 60 + "_two"
+    shape = _shape(
+        {"attributes": [{"name": first, "kind": "Text"}, {"name": second, "kind": "IPHost"}]}
+    )
+    config = InfrahubProviderConfig.model_validate(
+        {"url": URL, "token_ref": TOKEN_REF, "device": {"management_address": second}}
+    )
+    binding = plan_bindings(config, object_types=[DEVICES]).bindings[0]
+    assert binding.hostname == next(a.key for a in shape.attributes if a.name == second)
+    assert binding.hostname != shape.attributes[0].key
 
 
 # -- config ------------------------------------------------------------------------------
@@ -527,6 +538,18 @@ def test_config_defaults_match_the_demo_schema():
     ]
     assert not config.sites_configured
     assert config.safe_config()["token_ref"] == TOKEN_REF
+
+
+def test_config_takes_any_name_infrahub_takes():
+    config = InfrahubProviderConfig.model_validate(
+        {
+            "url": URL,
+            "token_ref": TOKEN_REF,
+            "device": {"management_address": "_management_address", "role": "9role"},
+        }
+    )
+    assert config.device.management_address == "_management_address"
+    assert config.device.role == "9role"
 
 
 @pytest.mark.parametrize(
@@ -623,7 +646,7 @@ async def test_a_family_describes_attributes_labels_and_edges(infrahub):
     assert properties["name"]["title"] == "Name"
     # A password is never read, and an attribute shadowing a descriptor key moves aside.
     assert "enable_secret" not in properties
-    assert "attr_kind" in properties and properties["kind"]["title"] == "Kind"
+    assert "attr__kind" in properties and properties["kind"]["title"] == "Kind"
     # Edges only to discovered kinds; many-sides and bookkeeping are left out.
     assert {(r.rel, r.target_object_type) for r in spec.relationships} == {
         ("site", SITES),
@@ -679,6 +702,13 @@ async def test_include_exclude_and_bound_kinds_scope_the_families(infrahub):
     assert raised.value.envelope.code == ProviderErrorCode.MALFORMED_QUERY
     with pytest.raises(InventoryProviderError):
         await narrowed.get_object(TAGS, "x", context=_ctx("get_object", object_mapping=tags))
+    # A stored peer kind excluded since discovery makes no edge; its label stays.
+    devices = (await _discover()).mappings[DEVICES]
+    [first, *_] = await _provider({"kinds": {"exclude": ["LocationSite"]}}).list_objects(
+        DEVICES, context=_ctx("sync", object_mapping=devices)
+    )
+    assert {e.rel for e in first.relationships} == {"primary_address"}
+    assert first.attributes["site"] == "Prague DC1"
     # A bound device or site kind stays in scope under an include list.
     assert narrowed._in_scope("InfraDevice")
     assert narrowed._in_scope("LocationSite")
@@ -754,7 +784,7 @@ async def test_a_read_maps_attributes_labels_edges_and_markers(infrahub):
     assert attributes["rack_units"] == 2
     assert attributes["monitored"] is True
     assert attributes["config"] == {"a": [1]}
-    assert attributes["attr_kind"] == "router"
+    assert attributes["attr__kind"] == "router"
     assert attributes["kind"] == "InfraDevice"
     assert attributes["primary_address"] == "192.0.2.1/24"
     assert attributes["site"] == "Prague DC1"
@@ -1045,6 +1075,31 @@ async def test_a_malformed_answer_fails_the_read(infrahub, monkeypatch):
     assert raised.value.envelope.code == ProviderErrorCode.PAGINATION_FAILED
 
 
+@pytest.mark.parametrize(
+    "connection",
+    [{"count": 1, "edges": [None]}, {"count": 3, "edges": []}],
+    ids=["a null edge", "no edges while some are counted"],
+)
+async def test_a_page_that_does_not_hold_what_it_counts_fails_the_read(
+    infrahub, monkeypatch, connection
+):
+    def answer(request):
+        if request.url.path.startswith("/graphql/"):
+            return httpx.Response(200, json={"data": {"InfraDevice": connection}})
+        return infrahub(request)
+
+    mapping = await _mapping()
+    real = infrahub.real
+    monkeypatch.setattr(
+        _http.httpx,
+        "AsyncClient",
+        lambda **kw: real(transport=httpx.MockTransport(answer), **kw),
+    )
+    with pytest.raises(InventoryProviderError) as raised:
+        await _provider().list_objects(DEVICES, context=_ctx("sync", object_mapping=mapping))
+    assert raised.value.envelope.code == ProviderErrorCode.PAGINATION_FAILED
+
+
 async def test_a_malformed_schema_fails(infrahub):
     infrahub.schema_kind_override = {"kind": "Other"}
     with pytest.raises(InventoryProviderError) as raised:
@@ -1112,6 +1167,50 @@ async def test_an_infrahub_without_the_delta_filter_is_read_in_full(infrahub, ca
     queries = [r["query"] for r in infrahub.reads()]
     assert "node_metadata__updated_at__after" in queries[0]
     assert "node_metadata__updated_at__after" not in queries[1]
+
+
+async def test_a_read_that_loses_the_delta_filter_part_way_fails_rather_than_skip(infrahub):
+    """Offsets and the last id read come from the filtered list; carried over to the full
+    one they would skip every object the filter left out before them."""
+    infrahub.objects["InfraDevice"] = _many(6)
+
+    def upgrade(kind, variables):
+        if variables.get("offset", 0) > 0:
+            infrahub.no_delta_filter = True
+
+    infrahub.on_read = upgrade
+    with pytest.raises(InventoryProviderError) as raised:
+        await _list(provider=_provider({"page_size": 2}), since="2026-12-13T00:00:00Z")
+    assert raised.value.envelope.code == ProviderErrorCode.UNAVAILABLE
+    # The next read knows, and reads in full from the start.
+    infrahub.on_read = None
+
+
+async def test_a_refusal_is_matched_to_the_features_its_own_query_used(infrahub, monkeypatch):
+    """Another read turned the metadata off while this one's query was on its way."""
+    provider = _provider()
+    mapping = await _mapping()
+    real = infrahub.real
+    refused: list[int] = []
+
+    def answer(request):
+        if request.url.path.startswith("/graphql/") and not refused:
+            refused.append(1)
+            provider._features.metadata = False
+            provider._features.delta_filter = False
+            message = "Cannot query field 'node_metadata' on type 'EdgedX'."
+            return httpx.Response(200, json={"data": None, "errors": [{"message": message}]})
+        return infrahub(request)
+
+    monkeypatch.setattr(
+        _http.httpx,
+        "AsyncClient",
+        lambda **kw: real(transport=httpx.MockTransport(answer), **kw),
+    )
+    objects = await provider.list_objects(
+        DEVICES, context=_ctx("sync", object_mapping=mapping, since="2026-12-13T00:00:00Z")
+    )
+    assert len(objects) == 3
 
 
 async def test_an_infrahub_without_node_metadata_sets_no_markers(infrahub, caplog):

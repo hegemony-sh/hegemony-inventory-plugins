@@ -228,13 +228,18 @@ def load_schema(api: httpx.Client) -> None:
         raise AssertionError(f"schema load: {response.status_code} {response.text[:2000]}")
     deadline = time.monotonic() + 120
     while True:
-        probe = api.post(
-            "/graphql/main", json={"query": "{ InfraDevice(limit: 1) { count } }"}
-        ).json()
-        if not probe.get("errors"):
+        try:
+            response = api.post(
+                "/graphql/main", json={"query": "{ InfraDevice(limit: 1) { count } }"}
+            )
+            probe = response.json() if response.status_code < 400 else None
+        except (httpx.TransportError, ValueError) as error:
+            response, probe = None, {"errors": [repr(error)]}
+        if isinstance(probe, dict) and not probe.get("errors") and probe.get("data"):
             return
         if time.monotonic() > deadline:
-            raise AssertionError(f"the schema was not served: {probe['errors']}")
+            seen = probe if probe is not None else f"HTTP {response and response.status_code}"
+            raise AssertionError(f"the schema was not served: {seen}")
         time.sleep(1)
 
 
@@ -299,8 +304,15 @@ def delete(api: httpx.Client, kind: str, ids: Iterable[str], *, chunk: int = 100
             f'm{index}: {kind}Delete(data: {{id: "{ident}"}}) {{ ok }}'
             for index, ident in enumerate(part)
         )
-        response = api.post("/graphql/main", json={"query": f"mutation {{ {body} }}"}).json()
-        for error in response.get("errors") or []:
+        response = api.post("/graphql/main", json={"query": f"mutation {{ {body} }}"})
+        try:
+            errors = response.json().get("errors") or []
+        except ValueError:
+            errors = None
+        # Only a GraphQL answer counts; a proxy's 503 or an HTML page deleted nothing.
+        if errors is None or (response.status_code >= 400 and not errors):
+            raise AssertionError(f"delete {kind}: {response.status_code} {response.text[:2000]}")
+        for error in errors:
             if "Unable to find the node" not in str(error.get("message")):
                 raise AssertionError(f"delete {kind}: {error}")
 

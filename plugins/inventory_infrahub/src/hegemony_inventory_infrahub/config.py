@@ -45,7 +45,8 @@ FIELD_MAP_KEYS = frozenset(
 FAMILY_ID = re.compile(r"^infrahub\.[a-z0-9][a-z0-9_]*\.[a-z0-9][a-z0-9_]*$")
 
 #: An attribute or relationship name, as Infrahub allows one.
-_NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+#: Infrahub's own rule for a name, though it also asks for three characters at least.
+_NAME = re.compile(r"^[a-z0-9_]{1,64}$")
 
 #: A branch name: what Infrahub accepts, less anything that could leave the path.
 _BRANCH = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,249}$")

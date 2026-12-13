@@ -13,7 +13,9 @@ an operator's sync.
 
 from __future__ import annotations
 
+import asyncio
 import secrets
+import time
 from collections.abc import Iterator
 from contextlib import suppress
 
@@ -244,10 +246,18 @@ class TestInfrahubProviderContract(InventoryProviderContract):
     async def test_a_delta_read_returns_edits_and_leaves_old_rows_out(self, seeded):
         """Infrahub stamps every change; a delta read from the newest marker returns the
         newest VLAN and not the older one, until the older one is edited."""
-        before = await read_family(infrahub_provider(PROVIDER_ID), VLANS)
-        markers = {o.external_id: str(o.source_version["marker"]) for o in before}
-        since = max(markers.values())
         old, new = seeded.vlans["users"], seeded.vlans["voice"]
+        # A paged read caps each marker at when it reached Infrahub, which ``Date`` gives
+        # to the second: changes made in the last few seconds can share that cap. Read
+        # until both are older than the cap, so their own markers tell them apart.
+        deadline = time.monotonic() + 15
+        while True:
+            before = await read_family(infrahub_provider(PROVIDER_ID), VLANS)
+            markers = {o.external_id: str(o.source_version["marker"]) for o in before}
+            if markers[old] != markers[new] or time.monotonic() > deadline:
+                break
+            await asyncio.sleep(1)
+        since = max(markers.values())
         assert markers[old] < markers[new] == since
 
         exact = infrahub_provider(PROVIDER_ID, delta_grace_seconds=0)

@@ -108,7 +108,10 @@ and branches. Each object also carries `object_id`, `kind`, `display_label`, `hf
 | Group, Profile and Template relationships | left out |
 
 An attribute is stored under its own name. A name that would shadow one of the keys
-above, or that does not start with a letter, gets an `attr_` prefix.
+above gets an `attr__` prefix (`attr__kind`). A name that is not a plain key, such as
+one that starts with a digit or an underscore or holds two underscores in a row, gets
+the prefix, its slug and a short hash of the name (`attr__9lives__1a2b3c4d`), so no
+two names share a key.
 
 An edge names the family of the peer's own kind (its `__typename`), so a relationship
 to a generic, like `IpamIPAddress.interface` to `InfraInterface`, makes an edge into
