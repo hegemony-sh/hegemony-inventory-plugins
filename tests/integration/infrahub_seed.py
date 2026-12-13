@@ -232,7 +232,7 @@ def load_schema(api: httpx.Client) -> None:
             response = api.post(
                 "/graphql/main", json={"query": "{ InfraDevice(limit: 1) { count } }"}
             )
-            probe = response.json() if response.status_code < 400 else None
+            probe = response.json() if response.is_success else None
         except (httpx.TransportError, ValueError) as error:
             response, probe = None, {"errors": [repr(error)]}
         if isinstance(probe, dict) and not probe.get("errors") and probe.get("data"):
