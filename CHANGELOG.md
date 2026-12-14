@@ -1,3 +1,23 @@
+## [0.11.1](https://github.com/hegemony-sh/hegemony-inventory-plugins/compare/v0.11.0...v0.11.1) (2026-12-14)
+
+### Bug Fixes
+
+* **git:** label the generic objects guide AGPL-3.0-or-later ([0cf83c6](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/0cf83c62bf770cf265a538f725e7e2184e29fafa))
+
+
+### Package versions at this tag
+
+| Package | Version | Published by this release |
+| --- | --- | --- |
+| `hegemony-inventory-sdk` | 0.6.3 |  |
+| `hegemony-inventory-netbox` | 0.11.0 |  |
+| `hegemony-inventory-git` | 0.11.1 | yes |
+| `hegemony-inventory-nautobot` | 0.11.0 |  |
+| `hegemony-inventory-glpi` | 0.11.0 |  |
+| `hegemony-inventory-jira` | 0.11.0 |  |
+| `hegemony-inventory-servicenow` | 0.11.0 |  |
+| `hegemony-inventory-infrahub` | 0.11.0 |  |
+
 ## [0.11.0](https://github.com/hegemony-sh/hegemony-inventory-plugins/compare/v0.10.0...v0.11.0) (2026-12-13)
 
 ### Features

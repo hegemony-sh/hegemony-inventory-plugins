@@ -248,7 +248,7 @@ wheels = [
 
 [[package]]
 name = "hegemony-inventory-git"
-version = "0.6.3"
+version = "0.11.1"
 source = { editable = "plugins/inventory_git" }
 dependencies = [
     { name = "hegemony-inventory-sdk" },
