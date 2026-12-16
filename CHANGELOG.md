@@ -1,3 +1,23 @@
+## [0.12.1](https://github.com/hegemony-sh/hegemony-inventory-plugins/compare/v0.12.0...v0.12.1) (2026-12-16)
+
+### Bug Fixes
+
+* **netbox,nautobot:** write acronyms in object-type names as people do ([844cfe6](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/844cfe61f48269acbb4f42d0758349895c62e426))
+
+
+### Package versions at this tag
+
+| Package | Version | Published by this release |
+| --- | --- | --- |
+| `hegemony-inventory-sdk` | 0.12.0 |  |
+| `hegemony-inventory-netbox` | 0.12.1 | yes |
+| `hegemony-inventory-git` | 0.12.0 |  |
+| `hegemony-inventory-nautobot` | 0.12.1 | yes |
+| `hegemony-inventory-glpi` | 0.12.0 |  |
+| `hegemony-inventory-jira` | 0.12.0 |  |
+| `hegemony-inventory-servicenow` | 0.12.0 |  |
+| `hegemony-inventory-infrahub` | 0.12.0 |  |
+
 ## [0.12.0](https://github.com/hegemony-sh/hegemony-inventory-plugins/compare/v0.11.1...v0.12.0) (2026-12-16)
 
 ### Features

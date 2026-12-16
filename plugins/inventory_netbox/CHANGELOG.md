@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.12.1 (2026-12-16)
+
+### Bug fixes
+
+- write acronyms in object-type names as people do (844cfe6)
+
+
 ## 0.12.0 (2026-12-16)
 
 ### Dependencies
