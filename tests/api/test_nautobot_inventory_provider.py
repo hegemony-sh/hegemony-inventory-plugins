@@ -863,6 +863,14 @@ async def test_an_installed_apps_list_endpoints_become_families(nautobot):
     assert spec.field_schema["properties"]["x_size"] == {"type": ["integer", "null"]}
 
 
+def test_app_family_names_write_acronyms_as_people_do():
+    from hegemony_inventory_nautobot.apps import _titleize
+
+    assert _titleize("ip-addresses") == "IP Addresses"
+    assert _titleize("vlan_groups") == "VLAN Groups"
+    assert _titleize("floor-plans") == "Floor Plans"
+
+
 async def test_app_attribute_types_follow_the_schema(nautobot):
     """OpenAPI 3.1 nullable unions, typed choice values and referenced array items."""
     document: dict[str, Any] = copy.deepcopy(_APP_SCHEMA)

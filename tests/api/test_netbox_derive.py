@@ -133,6 +133,19 @@ def test_the_shipped_catalogue_keeps_every_id_it_has_promised() -> None:
     assert promised <= shipped, f"the catalogue no longer offers: {sorted(promised - shipped)}"
 
 
+def test_the_shipped_catalogue_writes_acronyms_as_people_do() -> None:
+    """Endpoint segments are lower case; ``ip-addresses`` must not read "Ip Addresses"."""
+    names = {spec.display_name: spec.plural for spec in catalogue.object_type_specs()}
+    assert names["IP Address"] == "IP Addresses"
+    assert names["VLAN"] == "VLANs"
+    assert names["IPsec Policy"] == "IPsec Policies"
+    assert names["Wireless LAN Group"] == "Wireless LAN Groups"
+    assert names["Device Type"] == "Device Types"
+    shouty = {"Ip", "Vlan", "Vrf", "Asn", "Ike", "Ipsec", "Rir", "Mac", "Fhrp", "Lan", "L2vpn"}
+    bad = {name for name in names if shouty & set(name.split())}
+    assert not bad, f"names still spell an acronym as a word: {sorted(bad)}"
+
+
 def test_the_shipped_catalogue_stores_what_netbox_serves() -> None:
     """Every shipped family carries every attribute the schema declares for it.
 
