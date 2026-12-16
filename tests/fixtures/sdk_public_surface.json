@@ -210,18 +210,6 @@
                 "default": null,
                 "title": "Auth"
               },
-              "ca_cert_ref": {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "default": null,
-                "title": "Ca Cert Ref"
-              },
               "https": {
                 "anyOf": [
                   {
@@ -554,18 +542,6 @@
                 ],
                 "default": null,
                 "title": "Auth"
-              },
-              "ca_cert_ref": {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "default": null,
-                "title": "Ca Cert Ref"
               },
               "https": {
                 "anyOf": [

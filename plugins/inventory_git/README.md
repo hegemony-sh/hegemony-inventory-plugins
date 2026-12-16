@@ -168,10 +168,11 @@ access_config:
     username_ref: "{{ secret('vault://devices/win-username') }}"
     password_ref: "{{ secret('vault://devices/win-password') }}"
     # Optional: port (5986 with HTTPS, 5985 without), https and verify_tls
-    # (both true by default, and only true or false), ca_cert_ref, auth (ntlm).
+    # (both true by default, and only true or false), auth (ntlm).
 ```
 
-Both references are required. Hegemony uses WinRM for every device with this
+Both references are required. Hegemony checks the server's TLS certificate
+against its trusted CAs (Settings, Trusted CAs). Hegemony uses WinRM for every device with this
 block, so put it in `default_access_config` only when every device in the
 inventory runs Windows. A device with a `winrm` block cannot use a jump host
 yet.

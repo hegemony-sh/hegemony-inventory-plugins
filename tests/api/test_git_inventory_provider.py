@@ -976,3 +976,58 @@ def test_git_provider_keeps_an_empty_winrm_block(winrm: dict[str, Any]) -> None:
     )
 
     assert provider._merged_access_config(device) == {"winrm": {}}
+
+
+@pytest.mark.asyncio
+async def test_git_provider_merges_default_winrm_field_by_field(tmp_path: Path) -> None:
+    """Devices inherit the default WinRM login; an override changes only its field."""
+    _write_yaml(
+        tmp_path / "inventory" / "sites" / "lab" / "lab.yaml",
+        """
+        schema_version: 1
+        kind: site
+        external_id: lab
+        name: Lab
+        """,
+    )
+    for name, extra in (
+        ("win1", ""),
+        ("win2", "access_config:\n  winrm:\n    verify_tls: false\n"),
+    ):
+        _write_yaml(
+            tmp_path / "inventory" / "devices" / f"{name}.yaml",
+            f"""
+schema_version: 1
+kind: device
+external_id: {name}
+name: {name}
+mgmt_host: 172.20.30.21
+site: lab
+{extra}""",
+        )
+    login = {
+        "username_ref": "{{ secret('vault://lab/win/username') }}",
+        "password_ref": "{{ secret('vault://lab/win/password') }}",
+    }
+    provider = GitInventoryProvider(
+        provider_id="git:primary",
+        config={
+            "git_repo_id": str(uuid4()),
+            "path": "inventory",
+            "default_access_config": {"winrm": {**login, "verify_tls": True}},
+        },
+        services=FakePlatformServices(
+            provider_id="git:primary",
+            provider_type="git",
+            git=FakeGitFetcher(path=str(tmp_path)),
+        ),
+    )
+
+    devices = await provider.query_devices(
+        "site=lab",
+        context=ProviderCallContext(provider_id="git:primary", operation="query_devices"),
+    )
+    by_id = {device.external_id: device for device in devices}
+
+    assert by_id["win1"].access_config["winrm"] == {**login, "verify_tls": True}
+    assert by_id["win2"].access_config["winrm"] == {**login, "verify_tls": False}

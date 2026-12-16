@@ -19,7 +19,6 @@ def test_access_config_carries_a_winrm_block() -> None:
     block = {
         "username_ref": "{{ secret('vault://win/username') }}",
         "password_ref": "{{ secret('vault://win/password') }}",
-        "ca_cert_ref": "{{ secret('vault://win/ca') }}",
         "port": 5986,
         "https": True,
         "verify_tls": False,
@@ -41,6 +40,8 @@ def test_access_config_carries_a_winrm_block() -> None:
         {"port": 70000},
         {"auth": ""},
         {"username": "admin"},
+        # The platform's trusted CAs apply; a per-device CA is not a field.
+        {"ca_cert_ref": "{{ secret('vault://win/ca') }}"},
     ],
 )
 def test_access_config_refuses_a_winrm_block_the_platform_could_not_use(

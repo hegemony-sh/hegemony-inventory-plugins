@@ -69,13 +69,11 @@ class WinRMAccessConfig(BaseModel):
 
     username_ref: str | None = None
     password_ref: str | None = None
-    # A CA (certificate authority) bundle to trust for the device's HTTPS
-    # listener, as a reference like the credentials.
-    ca_cert_ref: str | None = None
     # Defaults to 5986 with HTTPS and 5985 without.
     port: StrictInt | None = Field(default=None, ge=1, le=65535)
     # Only real booleans count: both default to true, and text such as
-    # "false" must not be read as a choice to send credentials in clear.
+    # "false" must not be read as a choice to send credentials in clear. The
+    # platform checks the certificate against its own trusted CAs.
     https: StrictBool | None = None
     verify_tls: StrictBool | None = None
     # The login method; the platform says which ones it supports.
