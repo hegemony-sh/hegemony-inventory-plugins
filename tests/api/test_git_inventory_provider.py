@@ -950,3 +950,29 @@ def test_git_inventory_refuses_a_text_winrm_flag() -> None:
     """
     with pytest.raises(ValidationError):
         GitInventoryAccessConfigV1.model_validate({"winrm": {"verify_tls": "false"}})
+
+
+@pytest.mark.parametrize("winrm", [{}, {"username_ref": None}])
+def test_git_provider_keeps_an_empty_winrm_block(winrm: dict[str, Any]) -> None:
+    """``winrm: {}`` still asks for WinRM, so the platform can refuse it.
+
+    Dropped as empty, the device would fall back to SSH with the provider's
+    SSH login, which is not what its file asked for.
+    """
+    device = GitInventoryDeviceV1.model_validate(
+        {
+            "schema_version": 1,
+            "kind": "device",
+            "external_id": "win1",
+            "name": "win1",
+            "mgmt_host": "172.20.30.21",
+            "access_config": {"winrm": winrm},
+        }
+    )
+    provider = GitInventoryProvider(
+        provider_id="git:primary",
+        config={"git_repo_id": str(uuid4()), "path": "inventory"},
+        services=FakePlatformServices(provider_id="git:primary", provider_type="git"),
+    )
+
+    assert provider._merged_access_config(device) == {"winrm": {}}

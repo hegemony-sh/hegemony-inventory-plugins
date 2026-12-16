@@ -410,7 +410,7 @@ class GitInventoryProvider(InventoryProvider):
         # the provider default — unlike the ssh/enable scopes, whose free-form
         # dicts carry only the keys a device file actually wrote (there an
         # explicit null is a deliberate "clear the inherited value").
-        # winrm is typed the same way.
+        # winrm is typed too, but is None when the file has no block.
         for typed_scope in ("jump_host", "winrm"):
             block = device_access_config.get(typed_scope)
             if isinstance(block, Mapping):
@@ -433,7 +433,10 @@ class GitInventoryProvider(InventoryProvider):
             if isinstance(device_scope, Mapping):
                 scope_values.update(device_scope)
 
-            if scope_values:
+            # A winrm block the device or the defaults gave, even an empty one,
+            # is kept: it asks for WinRM, and the platform refuses it without a
+            # login rather than reach the device over SSH.
+            if scope_values or (scope == "winrm" and _gave_block(defaults, device_access_config)):
                 merged[scope] = scope_values
 
         return merged
@@ -512,3 +515,8 @@ class GitInventoryProvider(InventoryProvider):
                 safe_details=safe_details or {},
             )
         )
+
+
+def _gave_block(*layers: Mapping[str, Any]) -> bool:
+    """Whether any layer has a ``winrm`` mapping, empty or not."""
+    return any(isinstance(layer.get("winrm"), Mapping) for layer in layers)
