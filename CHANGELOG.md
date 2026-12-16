@@ -1,3 +1,28 @@
+## [0.12.0](https://github.com/hegemony-sh/hegemony-inventory-plugins/compare/v0.11.1...v0.12.0) (2026-12-16)
+
+### Features
+
+* **sdk,git:** add a winrm access scope for Windows devices ([092c7e0](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/092c7e0a969628e914293cd330af051e68303e55))
+
+### Bug Fixes
+
+* **git:** keep an empty winrm block so the platform can refuse it ([020e408](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/020e4082010b41acb7057280b8f4a21e0ba2009d))
+* **sdk:** drop ca_cert_ref from the winrm scope ([f658fe8](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/f658fe81c4f96164b9c705e25cd1a6d5e3f1f207))
+
+
+### Package versions at this tag
+
+| Package | Version | Published by this release |
+| --- | --- | --- |
+| `hegemony-inventory-sdk` | 0.12.0 | yes |
+| `hegemony-inventory-netbox` | 0.12.0 | yes, for the new SDK version |
+| `hegemony-inventory-git` | 0.12.0 | yes |
+| `hegemony-inventory-nautobot` | 0.12.0 | yes, for the new SDK version |
+| `hegemony-inventory-glpi` | 0.12.0 | yes, for the new SDK version |
+| `hegemony-inventory-jira` | 0.12.0 | yes, for the new SDK version |
+| `hegemony-inventory-servicenow` | 0.12.0 | yes, for the new SDK version |
+| `hegemony-inventory-infrahub` | 0.12.0 | yes, for the new SDK version |
+
 ## [0.11.1](https://github.com/hegemony-sh/hegemony-inventory-plugins/compare/v0.11.0...v0.11.1) (2026-12-14)
 
 ### Bug Fixes

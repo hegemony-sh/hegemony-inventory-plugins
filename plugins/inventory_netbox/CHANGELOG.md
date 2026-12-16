@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.12.0 (2026-12-16)
+
+### Dependencies
+
+- hegemony-inventory-sdk 0.12.0
+
+
 ## 0.11.0 (2026-12-13)
 
 ### Bug fixes
