@@ -11,6 +11,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
+from hegemony_inventory_sdk.access import WinRMAccessConfig
+
 
 class GitInventorySiteV1(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -96,6 +98,12 @@ class GitInventoryAccessConfigV1(BaseModel):
     # or omit the block and inherit the provider's default_access_config —
     # the same per-device override the ssh/enable scopes have always had.
     jump_host: GitInventoryJumpHostV1 = Field(default_factory=GitInventoryJumpHostV1)
+    # A Windows device names its WinRM login here; the platform then reaches it
+    # over WinRM instead of SSH. The SDK's own model, so the fields and their
+    # types are the ones the platform checks. None when the file has no block,
+    # so an empty ``winrm: {}`` still asks for WinRM and the platform refuses
+    # it for its missing login, instead of the device falling back to SSH.
+    winrm: WinRMAccessConfig | None = None
 
     @field_validator("ssh")
     @classmethod

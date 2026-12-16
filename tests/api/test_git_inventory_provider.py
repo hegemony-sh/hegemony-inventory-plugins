@@ -862,3 +862,172 @@ def test_access_contract_takes_only_a_real_boolean_for_the_legacy_flag(scope: st
     AccessConfigModel.model_validate({scope: {"allow_legacy_ssh": True}})
     with pytest.raises(ValidationError):
         AccessConfigModel.model_validate({scope: {"allow_legacy_ssh": "true"}})
+
+
+@pytest.mark.asyncio
+async def test_git_provider_carries_a_device_winrm_block(tmp_path: Path) -> None:
+    """A Windows device file names its WinRM login, and only that device gets it.
+
+    The platform reaches a device with ``access_config.winrm`` over WinRM, so
+    the block must reach the descriptor as written, with the provider's
+    default WinRM fields merged under it, and must not appear on a device
+    that did not ask for it.
+    """
+    _write_yaml(
+        tmp_path / "inventory" / "sites" / "lab" / "lab.yaml",
+        """
+        schema_version: 1
+        kind: site
+        external_id: lab
+        name: Lab
+        """,
+    )
+    _write_yaml(
+        tmp_path / "inventory" / "devices" / "r1.yaml",
+        """
+        schema_version: 1
+        kind: device
+        external_id: r1
+        name: r1
+        mgmt_host: 172.20.30.11
+        site: lab
+        """,
+    )
+    _write_yaml(
+        tmp_path / "inventory" / "devices" / "win1.yaml",
+        """
+        schema_version: 1
+        kind: device
+        external_id: win1
+        name: win1
+        mgmt_host: 172.20.30.21
+        site: lab
+        access_config:
+          winrm:
+            username_ref: "{{ secret('vault://lab/win/username') }}"
+            password_ref: "{{ secret('vault://lab/win/password') }}"
+            port: 5986
+            verify_tls: false
+        """,
+    )
+
+    provider = GitInventoryProvider(
+        provider_id="git:primary",
+        config={
+            "git_repo_id": str(uuid4()),
+            "path": "inventory",
+            "default_access_config": {
+                "ssh": {"username_ref": "{{ secret('vault://lab/ssh/username') }}"},
+            },
+        },
+        services=FakePlatformServices(
+            provider_id="git:primary",
+            provider_type="git",
+            git=FakeGitFetcher(path=str(tmp_path)),
+        ),
+    )
+
+    devices = await provider.query_devices(
+        "site=lab",
+        context=ProviderCallContext(provider_id="git:primary", operation="query_devices"),
+    )
+    by_id = {device.external_id: device for device in devices}
+
+    assert by_id["win1"].access_config["winrm"] == {
+        "username_ref": "{{ secret('vault://lab/win/username') }}",
+        "password_ref": "{{ secret('vault://lab/win/password') }}",
+        "port": 5986,
+        "verify_tls": False,
+    }
+    assert "winrm" not in by_id["r1"].access_config
+
+
+def test_git_inventory_refuses_a_text_winrm_flag() -> None:
+    """``verify_tls: "false"`` is refused where the file is named.
+
+    Read as text it would either be dropped or taken as true; both hide what
+    the file asked for.
+    """
+    with pytest.raises(ValidationError):
+        GitInventoryAccessConfigV1.model_validate({"winrm": {"verify_tls": "false"}})
+
+
+@pytest.mark.parametrize("winrm", [{}, {"username_ref": None}])
+def test_git_provider_keeps_an_empty_winrm_block(winrm: dict[str, Any]) -> None:
+    """``winrm: {}`` still asks for WinRM, so the platform can refuse it.
+
+    Dropped as empty, the device would fall back to SSH with the provider's
+    SSH login, which is not what its file asked for.
+    """
+    device = GitInventoryDeviceV1.model_validate(
+        {
+            "schema_version": 1,
+            "kind": "device",
+            "external_id": "win1",
+            "name": "win1",
+            "mgmt_host": "172.20.30.21",
+            "access_config": {"winrm": winrm},
+        }
+    )
+    provider = GitInventoryProvider(
+        provider_id="git:primary",
+        config={"git_repo_id": str(uuid4()), "path": "inventory"},
+        services=FakePlatformServices(provider_id="git:primary", provider_type="git"),
+    )
+
+    assert provider._merged_access_config(device) == {"winrm": {}}
+
+
+@pytest.mark.asyncio
+async def test_git_provider_merges_default_winrm_field_by_field(tmp_path: Path) -> None:
+    """Devices inherit the default WinRM login; an override changes only its field."""
+    _write_yaml(
+        tmp_path / "inventory" / "sites" / "lab" / "lab.yaml",
+        """
+        schema_version: 1
+        kind: site
+        external_id: lab
+        name: Lab
+        """,
+    )
+    for name, extra in (
+        ("win1", ""),
+        ("win2", "access_config:\n  winrm:\n    verify_tls: false\n"),
+    ):
+        _write_yaml(
+            tmp_path / "inventory" / "devices" / f"{name}.yaml",
+            f"""
+schema_version: 1
+kind: device
+external_id: {name}
+name: {name}
+mgmt_host: 172.20.30.21
+site: lab
+{extra}""",
+        )
+    login = {
+        "username_ref": "{{ secret('vault://lab/win/username') }}",
+        "password_ref": "{{ secret('vault://lab/win/password') }}",
+    }
+    provider = GitInventoryProvider(
+        provider_id="git:primary",
+        config={
+            "git_repo_id": str(uuid4()),
+            "path": "inventory",
+            "default_access_config": {"winrm": {**login, "verify_tls": True}},
+        },
+        services=FakePlatformServices(
+            provider_id="git:primary",
+            provider_type="git",
+            git=FakeGitFetcher(path=str(tmp_path)),
+        ),
+    )
+
+    devices = await provider.query_devices(
+        "site=lab",
+        context=ProviderCallContext(provider_id="git:primary", operation="query_devices"),
+    )
+    by_id = {device.external_id: device for device in devices}
+
+    assert by_id["win1"].access_config["winrm"] == {**login, "verify_tls": True}
+    assert by_id["win2"].access_config["winrm"] == {**login, "verify_tls": False}
