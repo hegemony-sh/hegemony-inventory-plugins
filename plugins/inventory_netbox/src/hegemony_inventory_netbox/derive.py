@@ -127,8 +127,35 @@ _CUSTOM_FIELD_TYPES: Mapping[str, str] = {
 }
 
 
+#: Words NetBox and Nautobot spell in lower case in an endpoint segment but people write
+#: as acronyms. Without this, ``ip-addresses`` reads as "Ip Addresses" and ``vlans`` as
+#: "Vlans". Keyed by the lower-case word; a plural adds a lower-case "s" ("VLANs").
+_ACRONYMS: Mapping[str, str] = {
+    "asn": "ASN",
+    "fhrp": "FHRP",
+    "ike": "IKE",
+    "ip": "IP",
+    "ipsec": "IPsec",
+    "l2vpn": "L2VPN",
+    "lan": "LAN",
+    "mac": "MAC",
+    "rir": "RIR",
+    "vlan": "VLAN",
+    "vrf": "VRF",
+}
+
+
+def _title_word(word: str) -> str:
+    lower = word.lower()
+    if lower in _ACRONYMS:
+        return _ACRONYMS[lower]
+    if lower.endswith("s") and lower[:-1] in _ACRONYMS:
+        return _ACRONYMS[lower[:-1]] + "s"
+    return word.capitalize()
+
+
 def _titleize(segment: str) -> str:
-    return " ".join(word.capitalize() for word in segment.replace("_", "-").split("-"))
+    return " ".join(_title_word(word) for word in segment.replace("_", "-").split("-"))
 
 
 #: Endings that are already singular, so a trailing "s" must not be stripped from
