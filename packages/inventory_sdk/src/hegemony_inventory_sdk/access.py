@@ -12,7 +12,7 @@ silently discards.
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 
 class SSHAccessConfig(BaseModel):
@@ -57,6 +57,31 @@ class JumpHostAccessConfig(BaseModel):
     allow_legacy_ssh: StrictBool | None = None
 
 
+class WinRMAccessConfig(BaseModel):
+    """WinRM (Windows Remote Management) login for a Windows device.
+
+    A device with this block is reached over WinRM instead of SSH, in every
+    shell step. The fields match the platform's own ``access_config.winrm``
+    section; the platform requires both credential references.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    username_ref: str | None = None
+    password_ref: str | None = None
+    # A CA (certificate authority) bundle to trust for the device's HTTPS
+    # listener, as a reference like the credentials.
+    ca_cert_ref: str | None = None
+    # Defaults to 5986 with HTTPS and 5985 without.
+    port: StrictInt | None = Field(default=None, ge=1, le=65535)
+    # Only real booleans count: both default to true, and text such as
+    # "false" must not be read as a choice to send credentials in clear.
+    https: StrictBool | None = None
+    verify_tls: StrictBool | None = None
+    # The login method; the platform says which ones it supports.
+    auth: str | None = Field(default=None, min_length=1, max_length=32)
+
+
 class AccessConfigModel(BaseModel):
     """Canonical JSON-compatible access configuration."""
 
@@ -65,6 +90,7 @@ class AccessConfigModel(BaseModel):
     ssh: SSHAccessConfig | None = None
     enable: EnableAccessConfig | None = None
     jump_host: JumpHostAccessConfig | None = None
+    winrm: WinRMAccessConfig | None = None
 
 
 ACCESS_CONFIG_JSON_SCHEMA = AccessConfigModel.model_json_schema()
@@ -76,4 +102,5 @@ __all__ = [
     "EnableAccessConfig",
     "JumpHostAccessConfig",
     "SSHAccessConfig",
+    "WinRMAccessConfig",
 ]

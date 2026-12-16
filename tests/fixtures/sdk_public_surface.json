@@ -191,6 +191,102 @@
             },
             "title": "SSHAccessConfig",
             "type": "object"
+          },
+          "WinRMAccessConfig": {
+            "additionalProperties": false,
+            "description": "WinRM (Windows Remote Management) login for a Windows device.\n\nA device with this block is reached over WinRM instead of SSH, in every\nshell step. The fields match the platform's own ``access_config.winrm``\nsection; the platform requires both credential references.",
+            "properties": {
+              "auth": {
+                "anyOf": [
+                  {
+                    "maxLength": 32,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Auth"
+              },
+              "ca_cert_ref": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Ca Cert Ref"
+              },
+              "https": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Https"
+              },
+              "password_ref": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Password Ref"
+              },
+              "port": {
+                "anyOf": [
+                  {
+                    "maximum": 65535,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Port"
+              },
+              "username_ref": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Username Ref"
+              },
+              "verify_tls": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Verify Tls"
+              }
+            },
+            "title": "WinRMAccessConfig",
+            "type": "object"
           }
         },
         "additionalProperties": false,
@@ -222,6 +318,17 @@
             "anyOf": [
               {
                 "$ref": "#/$defs/SSHAccessConfig"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "winrm": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/WinRMAccessConfig"
               },
               {
                 "type": "null"
@@ -429,6 +536,102 @@
             },
             "title": "SSHAccessConfig",
             "type": "object"
+          },
+          "WinRMAccessConfig": {
+            "additionalProperties": false,
+            "description": "WinRM (Windows Remote Management) login for a Windows device.\n\nA device with this block is reached over WinRM instead of SSH, in every\nshell step. The fields match the platform's own ``access_config.winrm``\nsection; the platform requires both credential references.",
+            "properties": {
+              "auth": {
+                "anyOf": [
+                  {
+                    "maxLength": 32,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Auth"
+              },
+              "ca_cert_ref": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Ca Cert Ref"
+              },
+              "https": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Https"
+              },
+              "password_ref": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Password Ref"
+              },
+              "port": {
+                "anyOf": [
+                  {
+                    "maximum": 65535,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Port"
+              },
+              "username_ref": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Username Ref"
+              },
+              "verify_tls": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Verify Tls"
+              }
+            },
+            "title": "WinRMAccessConfig",
+            "type": "object"
           }
         },
         "additionalProperties": false,
@@ -460,6 +663,17 @@
             "anyOf": [
               {
                 "$ref": "#/$defs/SSHAccessConfig"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "winrm": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/WinRMAccessConfig"
               },
               {
                 "type": "null"

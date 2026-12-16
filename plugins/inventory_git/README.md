@@ -128,7 +128,7 @@ path, so those values are **not** written into the YAML.
 | `site` | no | — | full derived site path, for example `emea/nl/ams01` |
 | `role` | no | — | |
 | `tags` | no | `[]` | list of strings |
-| `access_config` | no | `{}` | `ssh` / `enable` secret **references** (see below) |
+| `access_config` | no | `{}` | `ssh` / `enable` / `jump_host` / `winrm` secret **references** (see below) |
 | `custom_fields` | no | `{}` | free-form metadata |
 
 `access_config` carries secret *references*, never raw credentials:
@@ -158,6 +158,23 @@ its jump host. It must be `true` or `false`, not text. Hegemony still checks
 the host key, offers every secure algorithm first, and warns in the run when
 the device did not need the flag. Use it only while the device is being
 upgraded.
+
+A Windows server is reached over WinRM (Windows Remote Management) instead of
+SSH. Give its device file a `winrm` block:
+
+```yaml
+access_config:
+  winrm:
+    username_ref: "{{ secret('vault://devices/win-username') }}"
+    password_ref: "{{ secret('vault://devices/win-password') }}"
+    # Optional: port (5986 with HTTPS, 5985 without), https and verify_tls
+    # (both true by default, and only true or false), ca_cert_ref, auth (ntlm).
+```
+
+Both references are required. Hegemony uses WinRM for every device with this
+block, so put it in `default_access_config` only when every device in the
+inventory runs Windows. A device with a `winrm` block cannot use a jump host
+yet.
 
 ## Walkthrough
 
