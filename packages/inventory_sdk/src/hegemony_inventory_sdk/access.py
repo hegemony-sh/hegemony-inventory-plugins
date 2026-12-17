@@ -80,6 +80,21 @@ class WinRMAccessConfig(BaseModel):
     auth: str | None = Field(default=None, min_length=1, max_length=32)
 
 
+class GnmiAccessConfig(BaseModel):
+    """gNMI (gRPC Network Management Interface) settings for a device.
+
+    The gnmi steps dial ``port`` for this device instead of the port the step
+    names, so one step can reach devices whose vendors use different ports.
+    They log in with the device's SSH credentials.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    # Only a whole number counts, never text: "57400" is refused rather than
+    # read as a port.
+    port: StrictInt | None = Field(default=None, ge=1, le=65535)
+
+
 class AccessConfigModel(BaseModel):
     """Canonical JSON-compatible access configuration."""
 
@@ -89,6 +104,7 @@ class AccessConfigModel(BaseModel):
     enable: EnableAccessConfig | None = None
     jump_host: JumpHostAccessConfig | None = None
     winrm: WinRMAccessConfig | None = None
+    gnmi: GnmiAccessConfig | None = None
 
 
 ACCESS_CONFIG_JSON_SCHEMA = AccessConfigModel.model_json_schema()
@@ -98,6 +114,7 @@ __all__ = [
     "ACCESS_CONFIG_JSON_SCHEMA",
     "AccessConfigModel",
     "EnableAccessConfig",
+    "GnmiAccessConfig",
     "JumpHostAccessConfig",
     "SSHAccessConfig",
     "WinRMAccessConfig",

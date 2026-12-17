@@ -11,7 +11,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
-from hegemony_inventory_sdk.access import WinRMAccessConfig
+from hegemony_inventory_sdk.access import GnmiAccessConfig, WinRMAccessConfig
 
 
 class GitInventorySiteV1(BaseModel):
@@ -104,6 +104,8 @@ class GitInventoryAccessConfigV1(BaseModel):
     # so an empty ``winrm: {}`` still asks for WinRM and the platform refuses
     # it for its missing login, instead of the device falling back to SSH.
     winrm: WinRMAccessConfig | None = None
+    # The device's own gNMI port, for the gnmi steps (the SDK's model).
+    gnmi: GnmiAccessConfig | None = None
 
     @field_validator("ssh")
     @classmethod

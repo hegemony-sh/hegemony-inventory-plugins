@@ -410,8 +410,8 @@ class GitInventoryProvider(InventoryProvider):
         # the provider default — unlike the ssh/enable scopes, whose free-form
         # dicts carry only the keys a device file actually wrote (there an
         # explicit null is a deliberate "clear the inherited value").
-        # winrm is typed too, but is None when the file has no block.
-        for typed_scope in ("jump_host", "winrm"):
+        # winrm and gnmi are typed too, but are None when the file has no block.
+        for typed_scope in ("jump_host", "winrm", "gnmi"):
             block = device_access_config.get(typed_scope)
             if isinstance(block, Mapping):
                 device_access_config[typed_scope] = {
@@ -422,7 +422,7 @@ class GitInventoryProvider(InventoryProvider):
         # stamp a shared bastion hop on every device it yields
         # (design-dind-sandbox.md §11.2 in the platform repo), while a device
         # behind a different bastion overrides it field by field.
-        for scope in ("ssh", "enable", "jump_host", "winrm"):
+        for scope in ("ssh", "enable", "jump_host", "winrm", "gnmi"):
             scope_values: dict[str, Any] = {}
 
             default_scope = defaults.get(scope)

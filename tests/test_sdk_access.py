@@ -54,3 +54,24 @@ def test_access_config_refuses_a_winrm_block_the_platform_could_not_use(
     """
     with pytest.raises(ValidationError):
         AccessConfigModel.model_validate({"winrm": block})
+
+
+def test_access_config_carries_a_gnmi_port() -> None:
+    dumped = AccessConfigModel.model_validate({"gnmi": {"port": 57400}}).model_dump(
+        exclude_none=True
+    )
+
+    assert dumped == {"gnmi": {"port": 57400}}
+    assert "gnmi" in ACCESS_CONFIG_JSON_SCHEMA["properties"]
+
+
+@pytest.mark.parametrize(
+    "block",
+    [{"port": "57400"}, {"port": 0}, {"port": 65536}, {"port": True}, {"username_ref": "x"}],
+)
+def test_access_config_refuses_a_gnmi_block_the_steps_could_not_use(
+    block: dict[str, Any],
+) -> None:
+    """A text, boolean or out-of-range port and unknown keys are refused."""
+    with pytest.raises(ValidationError):
+        AccessConfigModel.model_validate({"gnmi": block})
