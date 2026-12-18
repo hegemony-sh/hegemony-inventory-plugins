@@ -1,3 +1,23 @@
+## [0.13.0](https://github.com/hegemony-sh/hegemony-inventory-plugins/compare/v0.12.1...v0.13.0) (2026-12-18)
+
+### Features
+
+* **sdk,git:** add a gnmi access scope for a device's gNMI port ([bec7a97](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/bec7a97b5ade64dda1aa0c4080a90d7200642e3b))
+
+
+### Package versions at this tag
+
+| Package | Version | Published by this release |
+| --- | --- | --- |
+| `hegemony-inventory-sdk` | 0.13.0 | yes |
+| `hegemony-inventory-netbox` | 0.13.0 | yes, for the new SDK version |
+| `hegemony-inventory-git` | 0.13.0 | yes |
+| `hegemony-inventory-nautobot` | 0.13.0 | yes, for the new SDK version |
+| `hegemony-inventory-glpi` | 0.13.0 | yes, for the new SDK version |
+| `hegemony-inventory-jira` | 0.13.0 | yes, for the new SDK version |
+| `hegemony-inventory-servicenow` | 0.13.0 | yes, for the new SDK version |
+| `hegemony-inventory-infrahub` | 0.13.0 | yes, for the new SDK version |
+
 ## [0.12.1](https://github.com/hegemony-sh/hegemony-inventory-plugins/compare/v0.12.0...v0.12.1) (2026-12-16)
 
 ### Bug Fixes
