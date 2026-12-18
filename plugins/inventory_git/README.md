@@ -128,7 +128,7 @@ path, so those values are **not** written into the YAML.
 | `site` | no | — | full derived site path, for example `emea/nl/ams01` |
 | `role` | no | — | |
 | `tags` | no | `[]` | list of strings |
-| `access_config` | no | `{}` | `ssh` / `enable` / `jump_host` / `winrm` secret **references** (see below) |
+| `access_config` | no | `{}` | `ssh` / `enable` / `jump_host` / `winrm` secret **references**, `gnmi` port (see below) |
 | `custom_fields` | no | `{}` | free-form metadata |
 
 `access_config` carries secret *references*, never raw credentials:
@@ -176,6 +176,19 @@ against its trusted CAs (Settings, Trusted CAs). Hegemony uses WinRM for every d
 block, so put it in `default_access_config` only when every device in the
 inventory runs Windows. A device with a `winrm` block cannot use a jump host
 yet.
+
+A device whose gNMI (gRPC Network Management Interface) port differs from
+the one the gnmi steps name gives its own, so one step can reach devices of
+several vendors:
+
+```yaml
+access_config:
+  gnmi:
+    port: 57400   # a whole number, 1-65535
+```
+
+The gnmi steps log in with the device's `ssh` credentials. A `gnmi` block in
+`default_access_config` sets the port for every device without its own.
 
 ## Walkthrough
 

@@ -24,6 +24,28 @@
             "title": "EnableAccessConfig",
             "type": "object"
           },
+          "GnmiAccessConfig": {
+            "additionalProperties": false,
+            "description": "gNMI (gRPC Network Management Interface) settings for a device.\n\nThe gnmi steps dial ``port`` for this device instead of the port the step\nnames, so one step can reach devices whose vendors use different ports.\nThey log in with the device's SSH credentials.",
+            "properties": {
+              "port": {
+                "anyOf": [
+                  {
+                    "maximum": 65535,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Port"
+              }
+            },
+            "title": "GnmiAccessConfig",
+            "type": "object"
+          },
           "JumpHostAccessConfig": {
             "additionalProperties": false,
             "description": "One SSH bastion used to reach a device.",
@@ -284,6 +306,17 @@
             "anyOf": [
               {
                 "$ref": "#/$defs/EnableAccessConfig"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "gnmi": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/GnmiAccessConfig"
               },
               {
                 "type": "null"
@@ -357,6 +390,28 @@
             "title": "EnableAccessConfig",
             "type": "object"
           },
+          "GnmiAccessConfig": {
+            "additionalProperties": false,
+            "description": "gNMI (gRPC Network Management Interface) settings for a device.\n\nThe gnmi steps dial ``port`` for this device instead of the port the step\nnames, so one step can reach devices whose vendors use different ports.\nThey log in with the device's SSH credentials.",
+            "properties": {
+              "port": {
+                "anyOf": [
+                  {
+                    "maximum": 65535,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Port"
+              }
+            },
+            "title": "GnmiAccessConfig",
+            "type": "object"
+          },
           "JumpHostAccessConfig": {
             "additionalProperties": false,
             "description": "One SSH bastion used to reach a device.",
@@ -617,6 +672,17 @@
             "anyOf": [
               {
                 "$ref": "#/$defs/EnableAccessConfig"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "gnmi": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/GnmiAccessConfig"
               },
               {
                 "type": "null"

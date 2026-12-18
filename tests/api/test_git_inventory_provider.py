@@ -942,6 +942,59 @@ async def test_git_provider_carries_a_device_winrm_block(tmp_path: Path) -> None
     assert "winrm" not in by_id["r1"].access_config
 
 
+@pytest.mark.asyncio
+async def test_git_provider_carries_a_device_gnmi_port_over_the_default(tmp_path: Path) -> None:
+    """A device file's gNMI port wins over the provider default's.
+
+    The gnmi steps dial ``access_config.gnmi.port``, so a device of a vendor
+    with another port names it in its own file.
+    """
+    _write_yaml(
+        tmp_path / "inventory" / "sites" / "lab" / "lab.yaml",
+        """
+        schema_version: 1
+        kind: site
+        external_id: lab
+        name: Lab
+        """,
+    )
+    for name, block in (("r1", ""), ("srl1", "access_config:\n  gnmi:\n    port: 57400\n")):
+        (tmp_path / "inventory" / "devices").mkdir(parents=True, exist_ok=True)
+        (tmp_path / "inventory" / "devices" / f"{name}.yaml").write_text(
+            "schema_version: 1\nkind: device\n"
+            f"external_id: {name}\nname: {name}\nmgmt_host: 172.20.30.11\nsite: lab\n{block}",
+            encoding="utf-8",
+        )
+
+    provider = GitInventoryProvider(
+        provider_id="git:primary",
+        config={
+            "git_repo_id": str(uuid4()),
+            "path": "inventory",
+            "default_access_config": {"gnmi": {"port": 9339}},
+        },
+        services=FakePlatformServices(
+            provider_id="git:primary",
+            provider_type="git",
+            git=FakeGitFetcher(path=str(tmp_path)),
+        ),
+    )
+
+    devices = await provider.query_devices(
+        "site=lab",
+        context=ProviderCallContext(provider_id="git:primary", operation="query_devices"),
+    )
+    by_id = {device.external_id: device for device in devices}
+
+    assert by_id["srl1"].access_config["gnmi"] == {"port": 57400}
+    assert by_id["r1"].access_config["gnmi"] == {"port": 9339}
+
+
+def test_git_inventory_refuses_a_text_gnmi_port() -> None:
+    with pytest.raises(ValidationError):
+        GitInventoryAccessConfigV1.model_validate({"gnmi": {"port": "57400"}})
+
+
 def test_git_inventory_refuses_a_text_winrm_flag() -> None:
     """``verify_tls: "false"`` is refused where the file is named.
 
