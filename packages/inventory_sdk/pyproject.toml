@@ -36,7 +36,7 @@ Changelog = "https://github.com/hegemony-sh/hegemony-inventory-plugins/blob/main
 [build-system]
 # Bounds chosen so uv's bundled backend satisfies it on both the dev uv (0.11.x) and
 # the pinned Docker uv (0.9.x) without fetching uv_build from an index.
-requires = ["uv_build>=0.9,<0.12"]
+requires = ["uv_build>=0.13,<0.15"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
