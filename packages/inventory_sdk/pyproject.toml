@@ -34,8 +34,9 @@ Issues = "https://github.com/hegemony-sh/hegemony-inventory-plugins/issues"
 Changelog = "https://github.com/hegemony-sh/hegemony-inventory-plugins/blob/main/CHANGELOG.md"
 
 [build-system]
-# Bounds chosen so uv's bundled backend satisfies it on both the dev uv (0.11.x) and
-# the pinned Docker uv (0.9.x) without fetching uv_build from an index.
+# uv_build 0.13 is the first to write sdists in the pax tar format, which PyPI
+# requires. A uv whose bundled backend is in this range builds without fetching
+# uv_build; an older uv fetches it from the package index.
 requires = ["uv_build>=0.13,<0.15"]
 build-backend = "uv_build"
 
