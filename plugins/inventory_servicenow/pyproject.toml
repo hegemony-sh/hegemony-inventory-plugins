@@ -5,7 +5,7 @@
 
 [project]
 name = "hegemony-inventory-servicenow"
-version = "0.13.0"
+version = "0.13.1"
 description = "ServiceNow CMDB inventory provider plugin for Hegemony"
 readme = "README.md"
 license = "AGPL-3.0-or-later"

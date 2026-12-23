@@ -1,3 +1,25 @@
+## [0.13.1](https://github.com/hegemony-sh/hegemony-inventory-plugins/compare/v0.13.0...v0.13.1) (2026-12-23)
+
+### Bug Fixes
+
+* **inventory:** give up on a Retry-After too long for a float ([55442e6](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/55442e66c3c3d79657ec067b8ab8a9253d9f4144))
+* **inventory:** survive an unreadable Retry-After date ([5a9f31f](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/5a9f31fb4a882fc3d5ae8992bb1743a3a412f2cb))
+* **inventory:** wait as Retry-After asks before retrying a busy source ([c7c80c4](https://github.com/hegemony-sh/hegemony-inventory-plugins/commit/c7c80c4d485bc707ff89d55398ce7a1c6ec8484b))
+
+
+### Package versions at this tag
+
+| Package | Version | Published by this release |
+| --- | --- | --- |
+| `hegemony-inventory-sdk` | 0.13.0 |  |
+| `hegemony-inventory-netbox` | 0.13.1 | yes |
+| `hegemony-inventory-git` | 0.13.0 |  |
+| `hegemony-inventory-nautobot` | 0.13.1 | yes |
+| `hegemony-inventory-glpi` | 0.13.1 | yes |
+| `hegemony-inventory-jira` | 0.13.1 | yes |
+| `hegemony-inventory-servicenow` | 0.13.1 | yes |
+| `hegemony-inventory-infrahub` | 0.13.1 | yes |
+
 ## [0.13.0](https://github.com/hegemony-sh/hegemony-inventory-plugins/compare/v0.12.1...v0.13.0) (2026-12-18)
 
 ### Features

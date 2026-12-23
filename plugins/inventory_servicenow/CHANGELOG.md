@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.13.1 (2026-12-23)
+
+### Bug fixes
+
+- give up on a Retry-After too long for a float (55442e6)
+- survive an unreadable Retry-After date (5a9f31f)
+- wait as Retry-After asks before retrying a busy source (c7c80c4)
+
+
 ## 0.13.0 (2026-12-18)
 
 ### Dependencies
