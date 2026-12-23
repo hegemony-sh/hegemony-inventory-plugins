@@ -12,8 +12,9 @@ HTTP-backed provider reads its source under the same protections:
 - every URL that is sent, pagination links included, must stay on the configured origin;
 - a refusal's reason is read from a small prefix of its body, with the token masked;
 - each attempt has a total deadline, not only a timeout for each wait;
-- 429 and 5xx answers, timeouts and transport failures are retried with backoff, then
-  reported under the SDK's error codes;
+- 429 and 5xx answers, timeouts and transport failures are retried with backoff, or
+  after the wait a ``Retry-After`` header asks for, then reported under the SDK's
+  error codes;
 - the token is resolved once per provider rather than once per request.
 
 A source that answers a list with a bare JSON array, or pages through a header rather
@@ -32,11 +33,14 @@ from __future__ import annotations
 
 import asyncio
 import builtins
+import email.utils
 import json
+import math
 import zlib
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from time import monotonic
 from typing import Any, cast
 from urllib.parse import ParseResult, urljoin, urlparse
@@ -62,6 +66,9 @@ REFUSAL_WIRE_MAX_BYTES = 4 * REFUSAL_BODY_MAX_BYTES
 REFUSAL_DETAIL_MAX_CHARS = 300
 #: Attempts for one request: the first try and three retries.
 RETRY_ATTEMPTS = 4
+#: The longest ``Retry-After`` that is waited out. A source that asks for longer is
+#: reported as unavailable at once: a retry before then would only be refused again.
+MAX_RETRY_AFTER_SECONDS = 30.0
 #: How many times ``timeout_seconds`` one attempt may take in all, from connecting to
 #: the last byte of the answer.
 ATTEMPT_DEADLINE_FACTOR = 4
@@ -100,6 +107,22 @@ def token_forms(token: str | None) -> builtins.list[str]:
     parts = {stripped.partition(" ")[2].strip(), stripped.rpartition(".")[2]}
     forms = {part for part in parts if len(part) >= 8} | ({stripped} if stripped else set())
     return sorted(forms, key=len, reverse=True)
+
+
+def _retry_after(response: httpx.Response) -> float:
+    """Seconds the ``Retry-After`` header (seconds or an HTTP date) asks for, else 0."""
+    value = response.headers.get("retry-after", "").strip()
+    try:
+        seconds = float(value)
+    except ValueError:
+        try:
+            when = email.utils.parsedate_to_datetime(value)
+        except (TypeError, ValueError):
+            return 0.0
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=UTC)
+        seconds = (when - datetime.now(UTC)).total_seconds()
+    return max(seconds, 0.0) if math.isfinite(seconds) else 0.0
 
 
 async def _read_refusal_body(response: httpx.Response) -> bytes:
@@ -539,6 +562,7 @@ class HttpSource:
                 last_attempt = attempt == RETRY_ATTEMPTS - 1
                 # One deadline for the attempt, shared by every authorization it tries.
                 attempt_deadline = asyncio.get_running_loop().time() + deadline
+                busy_wait = 0.0
                 for auth_index, authorization in enumerate(authorization_values):
                     # Case-blind, so a later header replaces an earlier one however
                     # either is spelled.
@@ -574,8 +598,11 @@ class HttpSource:
                                     operation,
                                 )
                             if status == 429 or status >= 500:
-                                if not last_attempt:
-                                    await asyncio.sleep(0.2 * (2**attempt))
+                                asked = _retry_after(resp)
+                                if not last_attempt and asked <= MAX_RETRY_AFTER_SECONDS:
+                                    # Waited out below, once the response is closed and
+                                    # past the attempt's deadline.
+                                    busy_wait = max(0.2 * (2**attempt), asked)
                                     break
                                 raise self.error(
                                     ProviderErrorCode.UNAVAILABLE,
@@ -613,6 +640,8 @@ class HttpSource:
                             exc,
                             retryable=True,
                         ) from exc
+                if busy_wait:
+                    await asyncio.sleep(busy_wait)
         raise self.error(
             ProviderErrorCode.UNAVAILABLE,
             f"{product} provider request failed",
