@@ -122,7 +122,7 @@ def _retry_after(response: httpx.Response) -> float:
         if when.tzinfo is None:
             when = when.replace(tzinfo=UTC)
         seconds = (when - datetime.now(UTC)).total_seconds()
-    return max(seconds, 0.0) if math.isfinite(seconds) else 0.0
+    return 0.0 if math.isnan(seconds) else max(seconds, 0.0)
 
 
 async def _read_refusal_body(response: httpx.Response) -> bytes:

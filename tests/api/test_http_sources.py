@@ -720,12 +720,13 @@ async def test_the_wait_does_not_count_against_the_attempt_deadline(http, monkey
     assert finished == [1.0]
 
 
-async def test_too_long_a_retry_after_is_unavailable_at_once(http):
+@pytest.mark.parametrize("retry_after", ["3600", "9" * 400], ids=["an-hour", "beyond-a-float"])
+async def test_too_long_a_retry_after_is_unavailable_at_once(http, retry_after):
     attempts = []
 
     def handler(request):
         attempts.append(request)
-        return httpx.Response(429, headers={"Retry-After": "3600"})
+        return httpx.Response(429, headers={"Retry-After": retry_after})
 
     source, _ = _source(http)
     error = await _code(source, handler)
