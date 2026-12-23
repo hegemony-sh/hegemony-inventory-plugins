@@ -117,7 +117,7 @@ def _retry_after(response: httpx.Response) -> float:
     except ValueError:
         try:
             when = email.utils.parsedate_to_datetime(value)
-        except (TypeError, ValueError):
+        except (OverflowError, TypeError, ValueError):
             return 0.0
         if when.tzinfo is None:
             when = when.replace(tzinfo=UTC)

@@ -652,7 +652,14 @@ async def test_busy_answers_are_retried_then_unavailable(http, status):
 @pytest.mark.parametrize("status", [429, 503])
 @pytest.mark.parametrize(
     ("retry_after", "wait"),
-    [("7", 7.0), ("0", 0.2), ("soon", 0.2), ("nan", 0.2), ("Wed, 21 Oct 2015 07:28:00 GMT", 0.2)],
+    [
+        ("7", 7.0),
+        ("0", 0.2),
+        ("soon", 0.2),
+        ("nan", 0.2),
+        ("Wed, 21 Oct 2015 07:28:00 GMT", 0.2),
+        ("Wed, 21 Oct 9999999999 07:28:00 GMT", 0.2),
+    ],
 )
 async def test_a_busy_source_is_asked_again_after_retry_after(
     http, monkeypatch, status, retry_after, wait
