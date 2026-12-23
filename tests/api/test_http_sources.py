@@ -698,8 +698,11 @@ async def test_retry_after_may_be_a_date(http, monkeypatch):
 
 
 async def test_the_wait_does_not_count_against_the_attempt_deadline(http, monkeypatch):
-    async def wait_past_the_deadline(_seconds):
+    finished = []
+
+    async def wait_past_the_deadline(seconds):
         await _pause(0.1)
+        finished.append(seconds)  # not reached when the deadline cuts the wait short
 
     monkeypatch.setattr(http.asyncio, "sleep", wait_past_the_deadline)
     answers = iter(
@@ -714,6 +717,7 @@ async def test_the_wait_does_not_count_against_the_attempt_deadline(http, monkey
 
     assert await _get(source, handler) == {"n": 1}
     assert len(requests) == 2
+    assert finished == [1.0]
 
 
 async def test_too_long_a_retry_after_is_unavailable_at_once(http):
