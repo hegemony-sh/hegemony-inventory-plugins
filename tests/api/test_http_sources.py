@@ -20,6 +20,8 @@ import json
 import os
 import tracemalloc
 import zlib
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -645,6 +647,92 @@ async def test_busy_answers_are_retried_then_unavailable(http, status):
     assert error.envelope.code == ProviderErrorCode.UNAVAILABLE
     assert error.envelope.retryable
     assert len(attempts) == http.RETRY_ATTEMPTS
+
+
+@pytest.mark.parametrize("status", [429, 503])
+@pytest.mark.parametrize(
+    ("retry_after", "wait"),
+    [
+        ("7", 7.0),
+        ("0", 0.2),
+        ("soon", 0.2),
+        ("nan", 0.2),
+        ("Wed, 21 Oct 2015 07:28:00 GMT", 0.2),
+        ("Wed, 21 Oct 9999999999 07:28:00 GMT", 0.2),
+    ],
+)
+async def test_a_busy_source_is_asked_again_after_retry_after(
+    http, monkeypatch, status, retry_after, wait
+):
+    waits = []
+
+    async def record(seconds):
+        waits.append(seconds)
+
+    monkeypatch.setattr(http.asyncio, "sleep", record)
+    answers = iter(
+        [
+            httpx.Response(status, headers={"Retry-After": retry_after}),
+            httpx.Response(200, json={"n": 1}),
+        ]
+    )
+    source, _ = _source(http)
+    assert await _get(source, lambda request: next(answers)) == {"n": 1}
+    assert waits == [wait]
+
+
+async def test_retry_after_may_be_a_date(http, monkeypatch):
+    waits = []
+
+    async def record(seconds):
+        waits.append(seconds)
+
+    monkeypatch.setattr(http.asyncio, "sleep", record)
+    when = format_datetime(datetime.now(UTC) + timedelta(seconds=20), usegmt=True)
+    answers = iter(
+        [httpx.Response(429, headers={"Retry-After": when}), httpx.Response(200, json={"n": 1})]
+    )
+    source, _ = _source(http)
+    assert await _get(source, lambda request: next(answers)) == {"n": 1}
+    assert len(waits) == 1 and 15 < waits[0] <= 20
+
+
+async def test_the_wait_does_not_count_against_the_attempt_deadline(http, monkeypatch):
+    finished = []
+
+    async def wait_past_the_deadline(seconds):
+        await _pause(0.1)
+        finished.append(seconds)  # not reached when the deadline cuts the wait short
+
+    monkeypatch.setattr(http.asyncio, "sleep", wait_past_the_deadline)
+    answers = iter(
+        [httpx.Response(429, headers={"Retry-After": "1"}), httpx.Response(200, json={"n": 1})]
+    )
+    source, _ = _source(http, timeout_seconds=0.01)
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return next(answers)
+
+    assert await _get(source, handler) == {"n": 1}
+    assert len(requests) == 2
+    assert finished == [1.0]
+
+
+@pytest.mark.parametrize("retry_after", ["3600", "9" * 400], ids=["an-hour", "beyond-a-float"])
+async def test_too_long_a_retry_after_is_unavailable_at_once(http, retry_after):
+    attempts = []
+
+    def handler(request):
+        attempts.append(request)
+        return httpx.Response(429, headers={"Retry-After": retry_after})
+
+    source, _ = _source(http)
+    error = await _code(source, handler)
+    assert error.envelope.code == ProviderErrorCode.UNAVAILABLE
+    assert error.envelope.retryable
+    assert len(attempts) == 1
 
 
 async def test_a_retry_that_succeeds_returns_the_answer(http):
