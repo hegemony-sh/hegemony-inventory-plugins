@@ -35,7 +35,7 @@ on:
       - "pyproject.toml"
       - "uv.lock"
   pull_request:
-    branches: [main]
+    branches: [main, "[0-9]+.[0-9]+.x"] # X.Y.x: maintenance branches take fixes by pull request
     paths:
       - "packages/inventory_sdk/**"
       - "plugins/inventory_glpi/**"
