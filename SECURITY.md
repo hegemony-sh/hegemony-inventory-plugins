@@ -17,7 +17,7 @@ A vulnerability in the Hegemony platform itself belongs to the platform's [secur
 
 ## Supported versions
 
-Releases are cut from `main` (see [CONTRIBUTING.md](CONTRIBUTING.md#releasing)). Each release has one version number and bumps only the packages that changed (and both providers when the SDK changes), so packages can skip versions; each package's `CHANGELOG.md` lists its own releases. This repository does not maintain older release lines: a security fix is published as a new release, and releases are immutable, so a published release is never changed.
+How releases are made is in [CONTRIBUTING.md](CONTRIBUTING.md#releasing). Each release has one version number and bumps only the packages that changed (and both providers when the SDK changes), so packages can skip versions; each package's `CHANGELOG.md` lists its own releases. A security fix is published as a new release from `main`. When a supported Hegemony long-term-support line cannot move to that release, the fix is also released as a patch of the older version, from a [maintenance branch](CONTRIBUTING.md#maintenance-branches). Releases are immutable, so a published release is never changed.
 
 Hegemony pins the release of this repository it is built against. When a fix is released here, the platform moves its pin to the new release tag, as the platform's [release process](https://github.com/hegemony-sh/hegemony/blob/main/docs/development/release-process.md) describes. The platform's [supported versions](https://github.com/hegemony-sh/hegemony/blob/main/SECURITY.md#supported-versions) say which platform lines receive security fixes.
 
